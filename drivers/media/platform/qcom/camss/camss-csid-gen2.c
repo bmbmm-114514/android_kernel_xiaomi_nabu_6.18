@@ -67,6 +67,10 @@
 #define			CGC_MODE_DYNAMIC_GATING		0
 #define			CGC_MODE_ALWAYS_ON		1
 
+#define CSID_CSI2_RX_TOTAL_PKTS_RCVD	0x160
+#define CSID_CSI2_RX_STATS_ECC		0x164
+#define CSID_CSI2_RX_TOTAL_CRC_ERR	0x168
+
 #define CSID_RDI_CFG0(rdi)			((csid_is_lite(csid) ? 0x200 : 0x300) \
 						 + 0x100 * (rdi))
 #define		RDI_CFG0_BYTE_CNTR_EN		0
@@ -123,6 +127,18 @@
 #define CSID_RDI_RPP_LINE_DROP_PATTERN(rdi)		((csid_is_lite(csid) ? 0x22C : 0x32C)\
 							+ 0x100 * (rdi))
 #define CSID_RDI_RPP_LINE_DROP_PERIOD(rdi)		((csid_is_lite(csid) ? 0x230 : 0x330)\
+							+ 0x100 * (rdi))
+#define CSID_RDI_STATUS(rdi)			((csid_is_lite(csid) ? 0x250 : 0x350)\
+							+ 0x100 * (rdi))
+#define CSID_RDI_FORMAT_MEASURE0(rdi)		((csid_is_lite(csid) ? 0x278 : 0x378)\
+							+ 0x100 * (rdi))
+#define CSID_RDI_FORMAT_MEASURE1(rdi)		((csid_is_lite(csid) ? 0x27c : 0x37c)\
+							+ 0x100 * (rdi))
+#define CSID_RDI_FORMAT_MEASURE2(rdi)		((csid_is_lite(csid) ? 0x280 : 0x380)\
+							+ 0x100 * (rdi))
+#define CSID_RDI_BYTE_CNTR_PING(rdi)		((csid_is_lite(csid) ? 0x2e0 : 0x3e0)\
+							+ 0x100 * (rdi))
+#define CSID_RDI_BYTE_CNTR_PONG(rdi)		((csid_is_lite(csid) ? 0x2e4 : 0x3e4)\
 							+ 0x100 * (rdi))
 
 #define CSID_TPG_CTRL		0x600
@@ -341,9 +357,33 @@ static void csid_configure_stream(struct csid_device *csid, u8 enable)
 {
 	struct csid_testgen_config *tg = &csid->testgen;
 	u8 i;
+
+	if (!enable)
+		dev_info(csid->camss->dev,
+			 "CSID%u stop: RX cfg=%08x/%08x packets=%08x ecc=%08x crc=%08x\n",
+			 csid->id,
+			 readl_relaxed(csid->base + CSID_CSI2_RX_CFG0),
+			 readl_relaxed(csid->base + CSID_CSI2_RX_CFG1),
+			 readl_relaxed(csid->base + CSID_CSI2_RX_TOTAL_PKTS_RCVD),
+			 readl_relaxed(csid->base + CSID_CSI2_RX_STATS_ECC),
+			 readl_relaxed(csid->base + CSID_CSI2_RX_TOTAL_CRC_ERR));
+
 	/* Loop through all enabled VCs and configure stream for each */
 	for (i = 0; i < MSM_CSID_MAX_SRC_STREAMS; i++)
 		if (csid->phy.en_vc & BIT(i)) {
+			if (!enable)
+				dev_info(csid->camss->dev,
+					 "CSID%u RDI%u stop: cfg=%08x ctrl=%08x status=%08x measure=%08x/%08x/%08x bytes=%08x/%08x\n",
+					 csid->id, i,
+					 readl_relaxed(csid->base + CSID_RDI_CFG0(i)),
+					 readl_relaxed(csid->base + CSID_RDI_CTRL(i)),
+					 readl_relaxed(csid->base + CSID_RDI_STATUS(i)),
+					 readl_relaxed(csid->base + CSID_RDI_FORMAT_MEASURE0(i)),
+					 readl_relaxed(csid->base + CSID_RDI_FORMAT_MEASURE1(i)),
+					 readl_relaxed(csid->base + CSID_RDI_FORMAT_MEASURE2(i)),
+					 readl_relaxed(csid->base + CSID_RDI_BYTE_CNTR_PING(i)),
+					 readl_relaxed(csid->base + CSID_RDI_BYTE_CNTR_PONG(i)));
+
 			if (tg->enabled)
 				__csid_configure_testgen(csid, enable, i);
 

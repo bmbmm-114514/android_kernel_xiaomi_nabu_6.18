@@ -1004,6 +1004,7 @@ static int csiphy_init(struct csiphy_device *csiphy)
 		regs->lane_regs = &lane_regs_sm8250[0];
 		regs->lane_array_size = ARRAY_SIZE(lane_regs_sm8250);
 		break;
+	case CAMSS_8150:
 	case CAMSS_8280XP:
 		regs->lane_regs = &lane_regs_sc8280xp[0];
 		regs->lane_array_size = ARRAY_SIZE(lane_regs_sc8280xp);
@@ -1039,3 +1040,4 @@ const struct csiphy_hw_ops csiphy_ops_3ph_1_0 = {
 	.isr = csiphy_isr,
 	.init = csiphy_init,
 };
+	case CAMSS_8150:

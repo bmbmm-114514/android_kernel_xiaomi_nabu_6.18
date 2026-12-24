@@ -885,6 +885,14 @@ static int qcom_slim_ngd_xfer_msg(struct slim_controller *sctrl,
 		memcpy(puc, txn->msg->wbuf, txn->msg->num_bytes);
 
 	mutex_lock(&ctrl->tx_lock);
+	/*
+	 * gbos-nabu: durante un riavvio dell'ADSP (SSR) il controller è giù: niente trasmissione (prima si arrivava a
+	 * bloccare il sistema, vedi qcom_slim_ngd_ssr_pdr_notify).
+	 */
+	if (ctrl->state == QCOM_SLIM_NGD_CTRL_DOWN) {
+		mutex_unlock(&ctrl->tx_lock);
+		return -ENETDOWN;
+	}
 	ret = qcom_slim_ngd_tx_msg_post(ctrl, pbuf, txn->rl);
 	if (ret) {
 		mutex_unlock(&ctrl->tx_lock);
@@ -1465,9 +1473,14 @@ static void qcom_slim_ngd_up_worker(struct work_struct *work)
 
 	ctrl = container_of(work, struct qcom_slim_ngd_ctrl, ngd_up_work);
 
-	/* Make sure qmi service is up before continuing */
+	/*
+	 * Make sure qmi service is up before continuing.
+	 * gbos-nabu: all'avvio di nabu il servizio QMI dell'ADSP arriva spesso dopo più di 1 s: il controller rinunciava
+	 * per sempre e la scheda audio non compariva (si rimediava riavviando l'ADSP dallo spazio utente, causa a sua
+	 * volta di blocchi). Si aspetta fino a 30 s.
+	 */
 	if (!wait_for_completion_interruptible_timeout(&ctrl->qmi_up,
-						       msecs_to_jiffies(MSEC_PER_SEC))) {
+						       msecs_to_jiffies(30 * MSEC_PER_SEC))) {
 		dev_err(ctrl->dev, "QMI wait timeout\n");
 		return;
 	}
@@ -1482,14 +1495,22 @@ static int qcom_slim_ngd_ssr_pdr_notify(struct qcom_slim_ngd_ctrl *ctrl,
 {
 	switch (action) {
 	case QCOM_SSR_BEFORE_SHUTDOWN:
-	case SERVREG_SERVICE_STATE_DOWN:
+	case SERVREG_SERVICE_STATE_DOWN: {
+		bool down = false;
+
+		mutex_lock(&ctrl->tx_lock);
 		if (ctrl->state != QCOM_SLIM_NGD_CTRL_DOWN) {
 			pm_runtime_get_noresume(ctrl->ctrl.dev);
 			ctrl->state = QCOM_SLIM_NGD_CTRL_DOWN;
+			down = true;
+		}
+		mutex_unlock(&ctrl->tx_lock);
+		if (down) {
 			qcom_slim_ngd_down(ctrl);
 			qcom_slim_ngd_exit_dma(ctrl);
 		}
 		break;
+	}
 	case QCOM_SSR_AFTER_POWERUP:
 	case SERVREG_SERVICE_STATE_UP:
 		schedule_work(&ctrl->ngd_up_work);

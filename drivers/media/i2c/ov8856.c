@@ -101,6 +101,10 @@
 #define OV8856_REG_MIRROR_OP_1			BIT(1)
 #define OV8856_REG_MIRROR_OP_2			BIT(2)
 
+/* Native (full pixel array) size */
+#define OV8856_PIXEL_ARRAY_WIDTH		3280
+#define OV8856_PIXEL_ARRAY_HEIGHT		2464
+
 #define to_ov8856(_sd)			container_of(_sd, struct ov8856, sd)
 
 static const char * const ov8856_supply_names[] = {
@@ -1887,12 +1891,14 @@ static const struct v4l2_ctrl_ops ov8856_ctrl_ops = {
 
 static int ov8856_init_controls(struct ov8856 *ov8856)
 {
+	struct i2c_client *client = v4l2_get_subdevdata(&ov8856->sd);
+	struct v4l2_fwnode_device_properties props;
 	struct v4l2_ctrl_handler *ctrl_hdlr;
 	s64 exposure_max, h_blank;
 	int ret;
 
 	ctrl_hdlr = &ov8856->ctrl_handler;
-	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 8);
+	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 10);
 	if (ret)
 		return ret;
 
@@ -1956,6 +1962,15 @@ static int ov8856_init_controls(struct ov8856 *ov8856)
 		goto err_ctrl_handler_free;
 	}
 
+	ret = v4l2_fwnode_device_parse(ov8856->dev, &props);
+	if (ret)
+		goto err_ctrl_handler_free;
+
+	ret = v4l2_ctrl_new_fwnode_properties(ctrl_hdlr, &ov8856_ctrl_ops,
+					      &props);
+	if (ret)
+		goto err_ctrl_handler_free;
+
 	ov8856->sd.ctrl_handler = ctrl_hdlr;
 
 	return 0;
@@ -1965,11 +1980,10 @@ err_ctrl_handler_free:
 	return ret;
 }
 
-static void ov8856_update_pad_format(struct ov8856 *ov8856,
-				     const struct ov8856_mode *mode,
-				     struct v4l2_mbus_framefmt *fmt)
+static unsigned int ov8856_update_pad_format(const struct ov8856_mode *mode,
+					      struct v4l2_mbus_framefmt *fmt)
 {
-	int index;
+	unsigned int index;
 
 	fmt->width = mode->width;
 	fmt->height = mode->height;
@@ -1979,13 +1993,20 @@ static void ov8856_update_pad_format(struct ov8856 *ov8856,
 	if (index == ARRAY_SIZE(ov8856_mbus_codes))
 		index = mode->default_mbus_index;
 	fmt->code = ov8856_mbus_codes[index];
-	ov8856->cur_mbus_index = index;
 	fmt->field = V4L2_FIELD_NONE;
+
+	return index;
 }
 
 static int ov8856_start_streaming(struct ov8856 *ov8856)
 {
 	const struct ov8856_reg_list *reg_list;
+	static const u16 debug_regs[] = {
+		OV8856_REG_MODE_SELECT, 0x0302, 0x0303, 0x3018,
+		0x4800, 0x4837, OV8856_REG_TEST_PATTERN,
+	};
+	u32 val;
+	unsigned int i;
 	int link_freq_index, ret;
 
 	ret = ov8856_identify_module(ov8856);
@@ -2024,6 +2045,19 @@ static int ov8856_start_streaming(struct ov8856 *ov8856)
 	if (ret) {
 		dev_err(ov8856->dev, "failed to set stream");
 		return ret;
+	}
+
+	usleep_range(1000, 2000);
+	for (i = 0; i < ARRAY_SIZE(debug_regs); i++) {
+		ret = ov8856_read_reg(ov8856, debug_regs[i],
+				      OV8856_REG_VALUE_08BIT, &val);
+		if (ret)
+			dev_err(&client->dev,
+				"failed to read back register 0x%04x: %d\n",
+				debug_regs[i], ret);
+		else
+			dev_info(&client->dev, "stream readback 0x%04x=0x%02x\n",
+				 debug_regs[i], val);
 	}
 
 	return 0;
@@ -2126,6 +2160,7 @@ static int ov8856_set_format(struct v4l2_subdev *sd,
 {
 	struct ov8856 *ov8856 = to_ov8856(sd);
 	const struct ov8856_mode *mode;
+	unsigned int mbus_index;
 	s32 vblank_def, h_blank;
 
 	mode = v4l2_find_nearest_size(ov8856->priv_lane->supported_modes,
@@ -2134,11 +2169,12 @@ static int ov8856_set_format(struct v4l2_subdev *sd,
 				      fmt->format.height);
 
 	mutex_lock(&ov8856->mutex);
-	ov8856_update_pad_format(ov8856, mode, &fmt->format);
+	mbus_index = ov8856_update_pad_format(mode, &fmt->format);
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
 		*v4l2_subdev_state_get_format(sd_state, fmt->pad) = fmt->format;
 	} else {
 		ov8856->cur_mode = mode;
+		ov8856->cur_mbus_index = mbus_index;
 		__v4l2_ctrl_s_ctrl(ov8856->link_freq, mode->link_freq_index);
 		__v4l2_ctrl_s_ctrl_int64(ov8856->pixel_rate,
 					 to_rate(ov8856->priv_lane->link_freq_menu_items,
@@ -2176,8 +2212,10 @@ static int ov8856_get_format(struct v4l2_subdev *sd,
 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY)
 		fmt->format = *v4l2_subdev_state_get_format(sd_state,
 							    fmt->pad);
-	else
-		ov8856_update_pad_format(ov8856, ov8856->cur_mode, &fmt->format);
+	else {
+		fmt->format.code = ov8856_mbus_codes[ov8856->cur_mbus_index];
+		ov8856_update_pad_format(ov8856->cur_mode, &fmt->format);
+	}
 
 	mutex_unlock(&ov8856->mutex);
 
@@ -2225,7 +2263,7 @@ static int ov8856_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
 	struct ov8856 *ov8856 = to_ov8856(sd);
 
 	mutex_lock(&ov8856->mutex);
-	ov8856_update_pad_format(ov8856, &ov8856->priv_lane->supported_modes[0],
+	ov8856_update_pad_format(&ov8856->priv_lane->supported_modes[0],
 				 v4l2_subdev_state_get_format(fh->state, 0));
 	mutex_unlock(&ov8856->mutex);
 
@@ -2236,11 +2274,53 @@ static const struct v4l2_subdev_video_ops ov8856_video_ops = {
 	.s_stream = ov8856_set_stream,
 };
 
+/*
+ * libcamera's camera sensor support requires the crop targets below; without
+ * them it logs "The sensor kernel driver needs to be fixed" and has to guess
+ * the pixel array size.
+ */
+static int ov8856_get_selection(struct v4l2_subdev *sd,
+				struct v4l2_subdev_state *sd_state,
+				struct v4l2_subdev_selection *sel)
+{
+	struct ov8856 *ov8856 = to_ov8856(sd);
+
+	switch (sel->target) {
+	case V4L2_SEL_TGT_CROP:
+		mutex_lock(&ov8856->mutex);
+		if (ov8856->cur_mode) {
+			sel->r.left = 0;
+			sel->r.top = 0;
+			sel->r.width = ov8856->cur_mode->width;
+			sel->r.height = ov8856->cur_mode->height;
+		} else {
+			sel->r.left = 0;
+			sel->r.top = 0;
+			sel->r.width = OV8856_PIXEL_ARRAY_WIDTH;
+			sel->r.height = OV8856_PIXEL_ARRAY_HEIGHT;
+		}
+		mutex_unlock(&ov8856->mutex);
+		return 0;
+
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+		sel->r.left = 0;
+		sel->r.top = 0;
+		sel->r.width = OV8856_PIXEL_ARRAY_WIDTH;
+		sel->r.height = OV8856_PIXEL_ARRAY_HEIGHT;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static const struct v4l2_subdev_pad_ops ov8856_pad_ops = {
 	.set_fmt = ov8856_set_format,
 	.get_fmt = ov8856_get_format,
 	.enum_mbus_code = ov8856_enum_mbus_code,
 	.enum_frame_size = ov8856_enum_frame_size,
+	.get_selection = ov8856_get_selection,
 };
 
 static const struct v4l2_subdev_ops ov8856_subdev_ops = {

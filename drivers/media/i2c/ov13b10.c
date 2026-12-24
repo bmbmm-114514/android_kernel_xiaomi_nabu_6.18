@@ -8,6 +8,7 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/pm_runtime.h>
+#include <linux/regulator/consumer.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-fwnode.h>
@@ -15,6 +16,12 @@
 #define OV13B10_REG_VALUE_08BIT		1
 #define OV13B10_REG_VALUE_16BIT		2
 #define OV13B10_REG_VALUE_24BIT		3
+
+static const char * const ov13b10_supply_names[] = {
+	"avdd",
+	"dovdd",
+	"dvdd",
+};
 
 #define OV13B10_REG_MODE_SELECT		0x0100
 #define OV13B10_MODE_STANDBY		0x00
@@ -576,6 +583,10 @@ static const char * const ov13b10_test_pattern_menu[] = {
 #define OV13B10_4_DATA_LANES		4
 #define OV13B10_2_DATA_LANES		2
 
+/* Native (full pixel array) size */
+#define OV13B10_PIXEL_ARRAY_WIDTH	4208
+#define OV13B10_PIXEL_ARRAY_HEIGHT	3120
+
 /*
  * pixel_rate = data_rate * nr_of_lanes / bits_per_pixel
  * data_rate => link_freq * 2; number of lanes => 4 or 2; bits per pixel => 10
@@ -709,6 +720,7 @@ struct ov13b10 {
 
 	struct clk *img_clk;
 	struct regulator *avdd;
+	struct regulator_bulk_data supplies[ARRAY_SIZE(ov13b10_supply_names)];
 	struct gpio_desc *reset;
 
 	/* V4L2 Controls */
@@ -1195,8 +1207,13 @@ static int ov13b10_power_off(struct device *dev)
 
 	gpiod_set_value_cansleep(ov13b10->reset, 1);
 
-	if (ov13b10->avdd)
-		regulator_disable(ov13b10->avdd);
+	if (is_acpi_node(dev_fwnode(dev))) {
+		if (ov13b10->avdd)
+			regulator_disable(ov13b10->avdd);
+	} else {
+		regulator_bulk_disable(ARRAY_SIZE(ov13b10_supply_names),
+				       ov13b10->supplies);
+	}
 
 	clk_disable_unprepare(ov13b10->img_clk);
 
@@ -1209,16 +1226,27 @@ static int ov13b10_power_on(struct device *dev)
 	struct ov13b10 *ov13b10 = to_ov13b10(sd);
 	int ret;
 
+	gpiod_set_value_cansleep(ov13b10->reset, 1);
+	usleep_range(1000, 2000);
+
 	ret = clk_prepare_enable(ov13b10->img_clk);
 	if (ret < 0) {
 		dev_err(dev, "failed to enable imaging clock: %d", ret);
 		return ret;
 	}
 
-	if (ov13b10->avdd) {
+	if (is_acpi_node(dev_fwnode(dev)) && ov13b10->avdd) {
 		ret = regulator_enable(ov13b10->avdd);
 		if (ret < 0) {
 			dev_err(dev, "failed to enable avdd: %d", ret);
+			clk_disable_unprepare(ov13b10->img_clk);
+			return ret;
+		}
+	} else if (!is_acpi_node(dev_fwnode(dev))) {
+		ret = regulator_bulk_enable(ARRAY_SIZE(ov13b10_supply_names),
+					    ov13b10->supplies);
+		if (ret < 0) {
+			dev_err(dev, "failed to enable regulators: %d", ret);
 			clk_disable_unprepare(ov13b10->img_clk);
 			return ret;
 		}
@@ -1334,11 +1362,53 @@ static const struct v4l2_subdev_video_ops ov13b10_video_ops = {
 	.s_stream = ov13b10_set_stream,
 };
 
+/*
+ * libcamera's camera sensor support requires the crop targets below; without
+ * them it logs "The sensor kernel driver needs to be fixed" and has to guess
+ * the pixel array size.
+ */
+static int ov13b10_get_selection(struct v4l2_subdev *sd,
+				 struct v4l2_subdev_state *sd_state,
+				 struct v4l2_subdev_selection *sel)
+{
+	struct ov13b10 *ov13b = to_ov13b10(sd);
+
+	switch (sel->target) {
+	case V4L2_SEL_TGT_CROP:
+		mutex_lock(&ov13b->mutex);
+		if (ov13b->cur_mode) {
+			sel->r.left = 0;
+			sel->r.top = 0;
+			sel->r.width = ov13b->cur_mode->width;
+			sel->r.height = ov13b->cur_mode->height;
+		} else {
+			sel->r.left = 0;
+			sel->r.top = 0;
+			sel->r.width = OV13B10_PIXEL_ARRAY_WIDTH;
+			sel->r.height = OV13B10_PIXEL_ARRAY_HEIGHT;
+		}
+		mutex_unlock(&ov13b->mutex);
+		return 0;
+
+	case V4L2_SEL_TGT_NATIVE_SIZE:
+	case V4L2_SEL_TGT_CROP_BOUNDS:
+	case V4L2_SEL_TGT_CROP_DEFAULT:
+		sel->r.left = 0;
+		sel->r.top = 0;
+		sel->r.width = OV13B10_PIXEL_ARRAY_WIDTH;
+		sel->r.height = OV13B10_PIXEL_ARRAY_HEIGHT;
+		return 0;
+	}
+
+	return -EINVAL;
+}
+
 static const struct v4l2_subdev_pad_ops ov13b10_pad_ops = {
 	.enum_mbus_code = ov13b10_enum_mbus_code,
 	.get_fmt = ov13b10_get_pad_format,
 	.set_fmt = ov13b10_set_pad_format,
 	.enum_frame_size = ov13b10_enum_frame_size,
+	.get_selection = ov13b10_get_selection,
 };
 
 static const struct v4l2_subdev_ops ov13b10_subdev_ops = {
@@ -1475,6 +1545,7 @@ static int ov13b10_get_pm_resources(struct ov13b10 *ov13b)
 	unsigned long freq;
 	int ret;
 
+	unsigned int i;
 	ov13b->reset = devm_gpiod_get_optional(ov13b->dev, "reset", GPIOD_OUT_LOW);
 	if (IS_ERR(ov13b->reset))
 		return dev_err_probe(ov13b->dev, PTR_ERR(ov13b->reset),
@@ -1491,13 +1562,25 @@ static int ov13b10_get_pm_resources(struct ov13b10 *ov13b)
 				     "external clock %lu is not supported\n",
 				     freq);
 
-	ov13b->avdd = devm_regulator_get_optional(ov13b->dev, "avdd");
-	if (IS_ERR(ov13b->avdd)) {
-		ret = PTR_ERR(ov13b->avdd);
-		ov13b->avdd = NULL;
-		if (ret != -ENODEV)
+	if (is_acpi_node(dev_fwnode(ov13b->dev))) {
+		ov13b->avdd = devm_regulator_get_optional(ov13b->dev, "avdd");
+		if (IS_ERR(ov13b->avdd)) {
+			ret = PTR_ERR(ov13b->avdd);
+			ov13b->avdd = NULL;
+			if (ret != -ENODEV)
+				return dev_err_probe(ov13b->dev, ret,
+						     "failed to get avdd regulator\n");
+		}
+	} else {
+		for (i = 0; i < ARRAY_SIZE(ov13b10_supply_names); i++)
+			ov13b->supplies[i].supply = ov13b10_supply_names[i];
+
+		ret = devm_regulator_bulk_get(ov13b->dev,
+					      ARRAY_SIZE(ov13b10_supply_names),
+					      ov13b->supplies);
+		if (ret)
 			return dev_err_probe(ov13b->dev, ret,
-					     "failed to get avdd regulator\n");
+					     "failed to get regulators\n");
 	}
 
 	return 0;
@@ -1699,11 +1782,18 @@ static const struct acpi_device_id ov13b10_acpi_ids[] = {
 MODULE_DEVICE_TABLE(acpi, ov13b10_acpi_ids);
 #endif
 
+static const struct of_device_id ov13b10_of_match[] = {
+	{ .compatible = "ovti,ov13b10" },
+	{ /* sentinel */ }
+};
+MODULE_DEVICE_TABLE(of, ov13b10_of_match);
+
 static struct i2c_driver ov13b10_i2c_driver = {
 	.driver = {
 		.name = "ov13b10",
 		.pm = pm_ptr(&ov13b10_pm_ops),
 		.acpi_match_table = ACPI_PTR(ov13b10_acpi_ids),
+		.of_match_table = ov13b10_of_match,
 	},
 	.probe = ov13b10_probe,
 	.remove = ov13b10_remove,

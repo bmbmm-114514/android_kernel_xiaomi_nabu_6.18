@@ -492,28 +492,31 @@ static int __maybe_unused cci_resume_runtime(struct device *dev)
 	if (ret)
 		return ret;
 
-	cci_init(cci);
-	return 0;
-}
+	/*
+	 * The CCI power domain may have been switched off while the device was
+	 * runtime suspended.  Reprogramming the timing registers alone is not
+	 * enough after that: the first queue can remain idle until the controller
+	 * is reset.  This is particularly visible on SM8150 after the camera
+	 * pipeline has been closed completely.
+	 */
+	ret = cci_reset(cci);
+	if (ret)
+		goto disable_clocks;
 
-static int __maybe_unused cci_suspend(struct device *dev)
-{
-	if (!pm_runtime_suspended(dev))
-		return cci_suspend_runtime(dev);
-
-	return 0;
-}
-
-static int __maybe_unused cci_resume(struct device *dev)
-{
-	cci_resume_runtime(dev);
-	pm_request_autosuspend(dev);
+	ret = cci_init(cci);
+	if (ret)
+		goto disable_clocks;
 
 	return 0;
+
+disable_clocks:
+	cci_disable_clocks(cci);
+	return ret;
 }
 
 static const struct dev_pm_ops qcom_cci_pm = {
-	SET_SYSTEM_SLEEP_PM_OPS(cci_suspend, cci_resume)
+	/* gbos-nabu: only resume CCI if it was active before system suspend */
+	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
 	SET_RUNTIME_PM_OPS(cci_suspend_runtime, cci_resume_runtime, NULL)
 };
 

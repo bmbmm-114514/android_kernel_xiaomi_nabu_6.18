@@ -1474,3 +1474,4 @@
 			     &reverse_booset_enable_suspend>;
 	};
 };
+#include "sm8150-xiaomi-nabu-camera.dtsi"
