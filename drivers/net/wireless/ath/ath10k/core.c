@@ -2987,6 +2987,16 @@ int ath10k_core_start(struct ath10k *ar, enum ath10k_firmware_mode mode,
 
 	ar->running_fw = fw;
 
+	/*
+	 * gbos-nabu (da dev-harsh1998/nabu-ack): il firmware HL del WCN3990 manda un chan_info per ogni canale scansionato
+	 * piu' un segnale di fine con freq=0, ma i metadati di firmware-5.bin non hanno il bit
+	 * SINGLE_CHAN_INFO_PER_CHANNEL: il gestore "a coppie" accoppiava male gli eventi (dati dei canali sbagliati e
+	 * "chan info: invalid frequency 0" a ogni scansione). Si forza il gestore giusto.
+	 */
+	if (QCA_REV_WCN3990(ar))
+		set_bit(ATH10K_FW_FEATURE_SINGLE_CHAN_INFO_PER_CHANNEL,
+			ar->normal_mode_fw.fw_file.fw_features);
+
 	if (!test_bit(ATH10K_FW_FEATURE_NON_BMI,
 		      ar->running_fw->fw_file.fw_features)) {
 		ath10k_bmi_start(ar);
