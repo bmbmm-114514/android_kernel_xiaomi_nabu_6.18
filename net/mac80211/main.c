@@ -717,8 +717,14 @@ ieee80211_default_mgmt_stypes[NUM_NL80211_IFTYPES] = {
 	},
 	[NL80211_IFTYPE_P2P_CLIENT] = {
 		.tx = 0xffff,
+		/*
+		 * gbos: AUTH too. Android's wpa_supplicant registers for
+		 * Authentication frames (P2P2 pairing via PASN) on the P2P
+		 * Device and gives up the whole P2P interface if refused.
+		 */
 		.rx = BIT(IEEE80211_STYPE_ACTION >> 4) |
-			BIT(IEEE80211_STYPE_PROBE_REQ >> 4),
+			BIT(IEEE80211_STYPE_PROBE_REQ >> 4) |
+			BIT(IEEE80211_STYPE_AUTH >> 4),
 	},
 	[NL80211_IFTYPE_P2P_GO] = {
 		.tx = 0xffff,
