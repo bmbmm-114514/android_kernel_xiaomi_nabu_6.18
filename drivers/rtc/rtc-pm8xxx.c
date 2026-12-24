@@ -374,6 +374,15 @@ static int pm8xxx_rtc_read_time(struct device *dev, struct rtc_time *tm)
 		return rc;
 
 	secs += rtc_dd->offset;
+	/*
+	 * gbos-nabu: the stock firmware never writes the SDAM offset, so on the first boot it can be anything (seen:
+	 * 2072). Report an implausible time as invalid: hctosys then leaves the clock alone, Android starts from its
+	 * build date and the first time it sets the clock (network time) writes a correct offset.
+	 */
+	if (secs < 1767225600U || secs > 2208988800U) {	/* 2026-01-01 .. 2040-01-01 */
+		dev_warn_once(dev, "implausible time %u (offset %u), not set yet\n", secs, rtc_dd->offset);
+		return -EINVAL;
+	}
 	rtc_time64_to_tm(secs, tm);
 
 	dev_dbg(dev, "read time: %ptRd %ptRt (%u + %u)\n", tm, tm,
