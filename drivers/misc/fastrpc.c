@@ -22,6 +22,10 @@
 #include <linux/firmware/qcom/qcom_scm.h>
 #include <uapi/misc/fastrpc.h>
 #include <linux/of_reserved_mem.h>
+#include <linux/delay.h>
+#include <linux/rcupdate.h>
+#include <linux/sched/signal.h>
+#include <linux/suspend.h>
 
 #define ADSP_DOMAIN_ID (0)
 #define MDSP_DOMAIN_ID (1)
@@ -852,7 +856,8 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
 		dev_dbg(sess->dev, "Bad size passed len 0x%llx map size 0x%llx\n",
 				len, map->size);
 		err = -EINVAL;
-		goto map_err;
+		/* gbos-nabu (upstream 6.18.y): map->table e' gia' impostata, fastrpc_free_map libera tutto */
+		goto get_err;
 	}
 	map->va = sg_virt(map->table->sgl);
 	map->len = len;
@@ -874,7 +879,7 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
 		if (err) {
 			dev_err(sess->dev, "Failed to assign memory with phys 0x%llx size 0x%llx err %d\n",
 					map->phys, map->len, err);
-			goto map_err;
+			goto get_err;
 		}
 	}
 	spin_lock(&fl->lock);
@@ -2534,6 +2539,60 @@ static struct rpmsg_driver fastrpc_driver = {
 	},
 };
 
+/*
+ * gbos-nabu (idea da dev-harsh1998/nabu-ack, "quiesce hexagonrpcd around platform suspend"): il sensor_process dello
+ * SLPI va in crash nel suo percorso FastRPC se l'AP entra in sospensione con la sessione di hexagonrpcd ancora aperta
+ * ("frpc_dsp" al risveglio, poi "USER-PD DOG detects stalled initialization" a ripetizione mentre il tablet entra ed
+ * esce dalla sospensione, finche' una sospensione con l'SLPI in ripristino blocca tutto). Prima della sospensione si
+ * chiude hexagonrpcd (SIGTERM: il nostro non gestisce segnali e chiude il fd uscendo) e si lascia il tempo allo
+ * smontaggio glink/FastRPC; gbos-sensors.sh lo fa ripartire dopo il risveglio. I DSP restano accesi.
+ */
+static bool gbos_quiesce = true;
+module_param(gbos_quiesce, bool, 0644);
+MODULE_PARM_DESC(gbos_quiesce, "Stop hexagonrpcd before system suspend (nabu)");
+static unsigned int gbos_quiesce_settle_ms = 2500;
+module_param(gbos_quiesce_settle_ms, uint, 0644);
+MODULE_PARM_DESC(gbos_quiesce_settle_ms, "Wait after stopping hexagonrpcd, before the freezer");
+
+static unsigned int fastrpc_gbos_hexagonrpcd(int sig)
+{
+	struct task_struct *p;
+	unsigned int n = 0;
+
+	rcu_read_lock();
+	for_each_process(p) {
+		if (p->exit_state || strcmp(p->comm, "hexagonrpcd"))
+			continue;
+		if (!sig || !send_sig(sig, p, 1))
+			n++;
+	}
+	rcu_read_unlock();
+	return n;
+}
+
+static int fastrpc_gbos_pm_notify(struct notifier_block *nb, unsigned long action, void *data)
+{
+	unsigned int n, left, i;
+
+	if (action != PM_SUSPEND_PREPARE || !READ_ONCE(gbos_quiesce))
+		return NOTIFY_DONE;
+
+	n = fastrpc_gbos_hexagonrpcd(SIGTERM);
+	if (!n)
+		return NOTIFY_DONE;
+	/* fino a 2 s perche' esca (chiude /dev/fastrpc-*), poi il tempo per lo smontaggio della sessione */
+	for (i = 0; i < 40 && (left = fastrpc_gbos_hexagonrpcd(0)); i++)
+		msleep(50);
+	msleep(READ_ONCE(gbos_quiesce_settle_ms));
+	pr_info_ratelimited("fastrpc: gbos: hexagonrpcd fermato prima della sospensione (%u processi, %s)\n", n,
+			    fastrpc_gbos_hexagonrpcd(0) ? "ancora vivo" : "uscito");
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block fastrpc_gbos_pm_nb = {
+	.notifier_call = fastrpc_gbos_pm_notify,
+};
+
 static int fastrpc_init(void)
 {
 	int ret;
@@ -2551,12 +2610,14 @@ static int fastrpc_init(void)
 		return ret;
 	}
 
+	register_pm_notifier(&fastrpc_gbos_pm_nb);
 	return 0;
 }
 module_init(fastrpc_init);
 
 static void fastrpc_exit(void)
 {
+	unregister_pm_notifier(&fastrpc_gbos_pm_nb);
 	platform_driver_unregister(&fastrpc_cb_driver);
 	unregister_rpmsg_driver(&fastrpc_driver);
 }
