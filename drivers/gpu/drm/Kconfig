@@ -40,6 +40,11 @@ config DRM_MIPI_DBI
 
 config DRM_MIPI_DSI
 	bool
+config DRM_MI_NOTIFIER
+	tristate "Xiaomi DRM blank notifier (Xiaomi Pad 5)"
+	help
+	  Catena di notifiche pannello acceso/spento usata dal touch NT36523 di nabu.
+
 	depends on DRM
 
 config DRM_KMS_HELPER
