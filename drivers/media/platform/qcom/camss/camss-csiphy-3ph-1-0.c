@@ -1040,4 +1040,3 @@ const struct csiphy_hw_ops csiphy_ops_3ph_1_0 = {
 	.isr = csiphy_isr,
 	.init = csiphy_init,
 };
-	case CAMSS_8150:

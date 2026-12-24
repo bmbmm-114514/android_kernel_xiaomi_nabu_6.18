@@ -779,13 +779,6 @@ static int wm_adsp_request_firmware_file(struct wm_adsp *dsp,
 }
 
 static const char * const cirrus_dir = "cirrus/";
-static int wm_adsp_request_firmware_files(struct wm_adsp *dsp,
-					  const struct firmware **wmfw_firmware,
-					  char **wmfw_filename,
-					  const struct firmware **coeff_firmware,
-					  char **coeff_filename)
-{
-	const char *system_name = dsp->system_name;
 /*
  * gbos-nabu: Xiaomi ships one speaker-protection tuning per amplifier, named after the ASoC prefix in front of the
  * generic name (cirrus/BL-cs35l41-dsp1-spk-prot.bin, TL-..., ...). Without ACPI there is no system_name, so the
@@ -821,6 +814,15 @@ static void wm_adsp_request_prefixed_coeff(struct wm_adsp *dsp,
 		adsp_info(dsp, "Using per-amplifier tuning '%s'\n", *filename);
 	}
 }
+
+
+static int wm_adsp_request_firmware_files(struct wm_adsp *dsp,
+					  const struct firmware **wmfw_firmware,
+					  char **wmfw_filename,
+					  const struct firmware **coeff_firmware,
+					  char **coeff_filename)
+{
+	const char *system_name = dsp->system_name;
 
 	const char *suffix = dsp->component->name_prefix;
 	int ret = 0;
@@ -884,9 +886,9 @@ static void wm_adsp_request_prefixed_coeff(struct wm_adsp *dsp,
 	ret = wm_adsp_request_firmware_file(dsp, wmfw_firmware, wmfw_filename,
 					    cirrus_dir, NULL, NULL, "wmfw");
 	if (!ret || dsp->wmfw_optional) {
-		if (asoc_component_prefix)
+		if (dsp->component->name_prefix)
 			wm_adsp_request_prefixed_coeff(dsp, coeff_firmware, coeff_filename,
-						       asoc_component_prefix);
+						       dsp->component->name_prefix);
 		if (!*coeff_firmware)
 			wm_adsp_request_firmware_file(dsp, coeff_firmware, coeff_filename,
 						      cirrus_dir, NULL, NULL, "bin");

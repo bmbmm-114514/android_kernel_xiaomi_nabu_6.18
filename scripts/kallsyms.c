@@ -1295,6 +1295,7 @@ int main(int argc, char **argv)
 	while (1) {
 		static const struct option long_options[] = {
 			{"all-symbols",     no_argument, &all_symbols,     1},
+			{"ksu-susfs-symbol-hide",  no_argument, &ksu_susfs_symbol_hide,     1},
 			{},
 		};
 
@@ -1318,4 +1319,3 @@ int main(int argc, char **argv)
 
 	return 0;
 }
-			{"ksu-susfs-symbol-hide",  no_argument, &ksu_susfs_symbol_hide,     1},

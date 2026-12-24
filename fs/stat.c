@@ -262,10 +262,6 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
 		bdev_statx(path, stat, request_mask);
 
 	return 0;
-#ifdef CONFIG_KSU_SUSFS
-	if (static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
-		ksu_handle_vfs_fstat(fd, &stat->size);
-#endif // #ifdef CONFIG_KSU_SUSFS
 }
 EXPORT_SYMBOL(vfs_getattr_nosec);
 
@@ -314,10 +310,16 @@ EXPORT_SYMBOL_NS(vfs_getattr, "ANDROID_GKI_VFS_internal_I_am_really_a_filesystem
  */
 int vfs_fstat(int fd, struct kstat *stat)
 {
+	int error;
 	CLASS(fd_raw, f)(fd);
 	if (fd_empty(f))
 		return -EBADF;
-	return vfs_getattr(&fd_file(f)->f_path, stat, STATX_BASIC_STATS, 0);
+	error = vfs_getattr(&fd_file(f)->f_path, stat, STATX_BASIC_STATS, 0);
+#ifdef CONFIG_KSU_SUSFS
+	if (!error && static_branch_unlikely(&ksu_is_init_rc_hook_enabled))
+		ksu_handle_vfs_fstat(fd, &stat->size);
+#endif
+	return error;
 }
 
 static int statx_lookup_flags(int flags)

@@ -2052,11 +2052,11 @@ static int ov8856_start_streaming(struct ov8856 *ov8856)
 		ret = ov8856_read_reg(ov8856, debug_regs[i],
 				      OV8856_REG_VALUE_08BIT, &val);
 		if (ret)
-			dev_err(&client->dev,
+			dev_err(ov8856->dev,
 				"failed to read back register 0x%04x: %d\n",
 				debug_regs[i], ret);
 		else
-			dev_info(&client->dev, "stream readback 0x%04x=0x%02x\n",
+			dev_info(ov8856->dev, "stream readback 0x%04x=0x%02x\n",
 				 debug_regs[i], val);
 	}
 

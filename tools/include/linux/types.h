@@ -12,6 +12,10 @@
 
 #include <asm/types.h>
 #include <asm/posix_types.h>
+#ifdef __SIZEOF_INT128__
+typedef unsigned __int128 __u128;
+typedef __int128 __s128;
+#endif
 
 struct page;
 struct kmem_cache;

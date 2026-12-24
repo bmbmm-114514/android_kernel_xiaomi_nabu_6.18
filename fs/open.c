@@ -466,13 +466,13 @@ static const struct cred *access_override_creds(void)
 	 */
 	override_cred->non_rcu = 1;
 	return override_creds(override_cred);
+}
+
 #ifdef CONFIG_KSU_SUSFS
 extern struct static_key_true ksu_su_compat_enabled;
 extern bool __ksu_is_allow_uid_for_current(uid_t uid);
 extern int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode, int *__unused_flags);
 #endif
-
-}
 
 static int do_faccessat(int dfd, const char __user *filename, int mode, int flags)
 {

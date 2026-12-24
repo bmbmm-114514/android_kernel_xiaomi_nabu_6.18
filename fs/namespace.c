@@ -244,6 +244,10 @@ static int mnt_alloc_id(struct mount *mnt)
 
 static void mnt_free_id(struct mount *mnt)
 {
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	if (unlikely(mnt->mnt.mnt_flags & VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT))
+		return;
+#endif
 	xa_erase(&mnt_id_xa, mnt->mnt_id);
 }
 
@@ -284,10 +288,6 @@ void mnt_release_group_id(struct mount *mnt)
 /*
  * vfsmount lock must be held for read
  */
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	if (unlikely(mnt->mnt.mnt_flags & VFSMOUNT_MNT_FLAGS_KSU_UNSHARED_MNT))
-		return;
-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 static inline void mnt_add_count(struct mount *mnt, int n)
 {
 #ifdef CONFIG_SMP
@@ -328,18 +328,15 @@ static struct mount *susfs_alloc_unshare_ksu_vfsmnt(const char *name, int old_mn
 
 	if (mnt) {
 		mnt->mnt_id = old_mnt_id;
-		// - Do not inc the original mnt_id_ctr, instead, we do
-		//   "atomic64_read(&mnt_id_ctr) + atomic64_inc_return(&sus_mnt_id_ctr);"
-		// - It will not do any harm for now even if the next few legit mounts
-		//   collide with the same mnt_id_unique as the previous sus mounts.
-		mnt->mnt_id_unique = atomic64_read(&mnt_id_ctr) + atomic64_inc_return(&sus_mnt_id_ctr);
+		mnt->mnt_id_unique = READ_ONCE(mnt_id_ctr) + atomic64_inc_return(&sus_mnt_id_ctr);
 
-		if (name) {
+		if (name)
 			mnt->mnt_devname = kstrdup_const(name,
 							 GFP_KERNEL_ACCOUNT);
-			if (!mnt->mnt_devname)
-				goto out_free_cache;
-		}
+		else
+			mnt->mnt_devname = "none";
+		if (!mnt->mnt_devname)
+			goto out_free_cache;
 
 #ifdef CONFIG_SMP
 		mnt->mnt_pcp = alloc_percpu(struct mnt_pcp);
@@ -358,10 +355,9 @@ static struct mount *susfs_alloc_unshare_ksu_vfsmnt(const char *name, int old_mn
 		INIT_LIST_HEAD(&mnt->mnt_list);
 		INIT_LIST_HEAD(&mnt->mnt_expire);
 		INIT_LIST_HEAD(&mnt->mnt_share);
-		INIT_LIST_HEAD(&mnt->mnt_slave_list);
-		INIT_LIST_HEAD(&mnt->mnt_slave);
+		INIT_HLIST_HEAD(&mnt->mnt_slave_list);
+		INIT_HLIST_NODE(&mnt->mnt_slave);
 		INIT_HLIST_NODE(&mnt->mnt_mp_list);
-		INIT_LIST_HEAD(&mnt->mnt_umounting);
 		INIT_HLIST_HEAD(&mnt->mnt_stuck_children);
 		RB_CLEAR_NODE(&mnt->mnt_node);
 		mnt->mnt.mnt_idmap = &nop_mnt_idmap;
@@ -377,32 +373,28 @@ out_free_cache:
 	return NULL;
 }
 
-/* A copy of alloc_vfsmnt() but allocates the fake mnt_id for mount
- * that is mounted or single cloned by ksu process
- */
 static struct mount *susfs_alloc_non_unshare_ksu_vfsmnt(const char *name)
 {
 	struct mount *mnt = kmem_cache_zalloc(mnt_cache, GFP_KERNEL);
 	int res;
 
 	if (mnt) {
-		res = ida_alloc_min(&mnt_id_ida, DEFAULT_KSU_MNT_ID, GFP_KERNEL);
+		xa_lock(&mnt_id_xa);
+		res = __xa_alloc(&mnt_id_xa, &mnt->mnt_id, mnt,
+				 XA_LIMIT(DEFAULT_KSU_MNT_ID, INT_MAX), GFP_KERNEL);
+		xa_unlock(&mnt_id_xa);
 		if (res < 0)
 			goto out_free_cache;
 
-		mnt->mnt_id = res;
-		// - Do not inc the original mnt_id_ctr, instead, we do
-		//   "atomic64_read(&mnt_id_ctr) + atomic64_inc_return(&sus_mnt_id_ctr);"
-		// - It will not do any harm for now even if the next few legit mounts
-		//   collide with the same mnt_id_unique as the previous sus mounts.
-		mnt->mnt_id_unique = atomic64_read(&mnt_id_ctr) + atomic64_inc_return(&sus_mnt_id_ctr);
+		mnt->mnt_id_unique = READ_ONCE(mnt_id_ctr) + atomic64_inc_return(&sus_mnt_id_ctr);
 
-		if (name) {
+		if (name)
 			mnt->mnt_devname = kstrdup_const(name,
 							 GFP_KERNEL_ACCOUNT);
-			if (!mnt->mnt_devname)
-				goto out_free_id;
-		}
+		else
+			mnt->mnt_devname = "none";
+		if (!mnt->mnt_devname)
+			goto out_free_id;
 
 #ifdef CONFIG_SMP
 		mnt->mnt_pcp = alloc_percpu(struct mnt_pcp);
@@ -421,10 +413,9 @@ static struct mount *susfs_alloc_non_unshare_ksu_vfsmnt(const char *name)
 		INIT_LIST_HEAD(&mnt->mnt_list);
 		INIT_LIST_HEAD(&mnt->mnt_expire);
 		INIT_LIST_HEAD(&mnt->mnt_share);
-		INIT_LIST_HEAD(&mnt->mnt_slave_list);
-		INIT_LIST_HEAD(&mnt->mnt_slave);
+		INIT_HLIST_HEAD(&mnt->mnt_slave_list);
+		INIT_HLIST_NODE(&mnt->mnt_slave);
 		INIT_HLIST_NODE(&mnt->mnt_mp_list);
-		INIT_LIST_HEAD(&mnt->mnt_umounting);
 		INIT_HLIST_HEAD(&mnt->mnt_stuck_children);
 		RB_CLEAR_NODE(&mnt->mnt_node);
 		mnt->mnt.mnt_idmap = &nop_mnt_idmap;
@@ -4167,9 +4158,6 @@ static void *copy_mount_options(const void __user * data)
 	}
 
 	return copy;
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	copy_flags |= CL_COPY_MNT_NS;
-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
 }
 
 static char *copy_mount_string(const void __user *data)
@@ -4365,6 +4353,9 @@ struct mnt_namespace *copy_mnt_ns(u64 flags, struct mnt_namespace *ns,
 	copy_flags = CL_COPY_UNBINDABLE | CL_EXPIRE;
 	if (user_ns != ns->user_ns)
 		copy_flags |= CL_SLAVE;
+#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
+	copy_flags |= CL_COPY_MNT_NS;
+#endif
 	new = copy_tree(old, old->mnt.mnt_root, copy_flags);
 	if (IS_ERR(new)) {
 		emptied_ns = new_ns;

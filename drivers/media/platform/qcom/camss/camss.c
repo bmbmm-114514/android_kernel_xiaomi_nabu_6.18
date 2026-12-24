@@ -4642,7 +4642,6 @@ static const struct camss_resources sm8150_resources = {
 	.csid_num = ARRAY_SIZE(csid_res_sm8150),
 	.vfe_num = ARRAY_SIZE(vfe_res_sm8150),
 	.icc_path_num = ARRAY_SIZE(icc_res_sm8150),
-	.link_entities = camss_link_entities
 };
 
 static const struct camss_resources sm8250_resources = {
