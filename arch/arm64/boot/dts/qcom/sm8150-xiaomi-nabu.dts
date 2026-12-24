@@ -553,6 +553,8 @@
 
 &i2c7 {
 	status = "okay";
+	/* gbos-nabu: DMA GENI non funzionante su questo bus (firmware CS35L41), solo FIFO */
+	gbos,no-dma;
 
 	cs35l41_br: cs35l41@40 {
 		compatible = "cirrus,cs35l41";
