@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright (c) 2020, The Linux Foundation. All rights reserved. */
 
+#include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/math64.h>
@@ -14,6 +17,8 @@
 #include <linux/regmap.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
+
+#include "qcom_fg_nabu_profile.h"
 
 /* SOC */
 #define BATT_MONOTONIC_SOC		0x009
@@ -101,6 +106,9 @@ struct qcom_fg_chip {
 	spinlock_t sram_request_lock;
 	spinlock_t sram_rw_lock;
 	int sram_requests;
+
+	struct delayed_work profile_work;
+	bool profile_work_init;
 };
 
 /************************
@@ -471,6 +479,320 @@ out:
 	qcom_fg_sram_release_access(chip);
 
 	return ret;
+}
+
+/*************************
+ * GEN4 (PM8150B) SRAM ACCESS AND BATTERY PROFILE
+ * ***********************/
+
+/*
+ * Gen4 SRAM is reached through the FG_DMA windows after a grant from the
+ * memory arbiter, the same sequence as Qualcomm fg-memif.c. Addresses are
+ * SRAM words (2 bytes each); register offsets below are relative to the
+ * FG base (0x4000).
+ */
+#define GEN4_MEMIF_INT_RT_STS		0x310
+#define GEN4_MEM_GNT_BIT		BIT(3)
+#define GEN4_MEMIF_ARB_CFG		0x340
+#define GEN4_MEM_ARB_REQ_BIT		BIT(0)
+#define GEN4_MEMIF_INTF_CFG		0x350
+#define GEN4_MEM_ACCESS_REQ_BIT		BIT(7)
+#define GEN4_IACS_SLCT_BIT		BIT(5)
+#define GEN4_MEMIF_DMA_STS		0x370
+#define GEN4_MEMIF_DMA_CTL		0x371
+
+#define GEN4_BATT_SOC_INT_RT_STS	0x010
+#define GEN4_SOC_READY_BIT		BIT(1)
+#define GEN4_BATT_SOC_RESTART		0x048
+#define GEN4_RESTART_GO_BIT		BIT(0)
+
+#define GEN4_SYS_CONFIG_WORD		60
+#define GEN4_PROFILE_LOAD_WORD		65
+#define GEN4_PROFILE_LEN		416
+#define GEN4_PROFILE_COMP_LEN		24
+#define GEN4_NOM_CAP_WORD		271
+#define GEN4_ACT_BATT_CAP_WORD		287
+#define GEN4_PROFILE_INTEGRITY_WORD	299
+#define GEN4_FIRST_LOG_CURRENT_WORD	471
+
+#define GEN4_PROFILE_LOAD_BIT		BIT(0)
+#define GEN4_BOOTLOADER_LOAD_BIT	BIT(1)
+#define GEN4_BOOTLOADER_RESTART_BIT	BIT(2)
+#define GEN4_HLOS_RESTART_BIT		BIT(3)
+#define GEN4_FIRST_PROFILE_LOAD_BIT	BIT(4)
+
+static const struct {
+	u16 start, end, base;
+} gen4_dma_map[] = {
+	{   0,  63, 0x420 }, {  64, 169, 0x520 }, { 170, 274, 0x620 },
+	{ 275, 299, 0x720 }, { 300, 405, 0x820 }, { 406, 486, 0x920 },
+};
+
+static DEFINE_MUTEX(gen4_sram_lock);
+
+static bool gbos_fg_profile = true;
+module_param(gbos_fg_profile, bool, 0444);
+MODULE_PARM_DESC(gbos_fg_profile, "Load the nabu battery profile into the fuel gauge");
+
+static int qcom_fg_gen4_dma_release(struct qcom_fg_chip *chip)
+{
+	int ret;
+
+	ret = qcom_fg_masked_write(chip, GEN4_MEMIF_INTF_CFG,
+			GEN4_MEM_ACCESS_REQ_BIT | GEN4_IACS_SLCT_BIT, 0);
+	ret |= qcom_fg_masked_write(chip, GEN4_MEMIF_ARB_CFG,
+			GEN4_MEM_ARB_REQ_BIT, 0);
+	return ret;
+}
+
+static int qcom_fg_gen4_dma_request(struct qcom_fg_chip *chip)
+{
+	u8 sts = 0;
+	int ret, i;
+
+	/* Clear a stale DMA error log, as fg_clear_dma_errors_if_any() */
+	ret = qcom_fg_read(chip, &sts, GEN4_MEMIF_DMA_STS, 1);
+	if (ret)
+		return ret;
+	ret = qcom_fg_masked_write(chip, GEN4_MEMIF_DMA_CTL, BIT(0),
+			(sts & (BIT(1) | BIT(2))) ? BIT(0) : 0);
+	if (ret)
+		return ret;
+
+	ret = qcom_fg_masked_write(chip, GEN4_MEMIF_ARB_CFG,
+			GEN4_MEM_ARB_REQ_BIT, GEN4_MEM_ARB_REQ_BIT);
+	if (ret)
+		return ret;
+	ret = qcom_fg_masked_write(chip, GEN4_MEMIF_INTF_CFG,
+			GEN4_MEM_ACCESS_REQ_BIT | GEN4_IACS_SLCT_BIT,
+			GEN4_MEM_ACCESS_REQ_BIT);
+	if (ret)
+		goto release;
+
+	usleep_range(40, 50);
+	for (i = 0; i < 100; i++) {
+		ret = qcom_fg_read(chip, &sts, GEN4_MEMIF_INT_RT_STS, 1);
+		if (ret)
+			goto release;
+		if (sts & GEN4_MEM_GNT_BIT)
+			return 0;
+		usleep_range(10000, 10100);
+	}
+	ret = -ETIMEDOUT;
+release:
+	qcom_fg_gen4_dma_release(chip);
+	return ret;
+}
+
+/* Read or write @len bytes starting at SRAM @word (offset 0) */
+static int qcom_fg_gen4_sram_rw(struct qcom_fg_chip *chip, u16 word,
+		u8 *buf, int len, bool write)
+{
+	int ret, ret2, i, n;
+
+	mutex_lock(&gen4_sram_lock);
+	ret = qcom_fg_gen4_dma_request(chip);
+	if (ret) {
+		dev_err(chip->dev, "gen4 SRAM grant failed: %d\n", ret);
+		goto out;
+	}
+
+	while (len > 0) {
+		for (i = 0; i < ARRAY_SIZE(gen4_dma_map); i++)
+			if (word >= gen4_dma_map[i].start &&
+			    word <= gen4_dma_map[i].end)
+				break;
+		if (i == ARRAY_SIZE(gen4_dma_map)) {
+			ret = -ENXIO;
+			break;
+		}
+		n = min_t(int, len, (gen4_dma_map[i].end - word + 1) * 2);
+		if (write)
+			ret = qcom_fg_write(chip, buf, gen4_dma_map[i].base +
+					(word - gen4_dma_map[i].start) * 2, n);
+		else
+			ret = qcom_fg_read(chip, buf, gen4_dma_map[i].base +
+					(word - gen4_dma_map[i].start) * 2, n);
+		if (ret)
+			break;
+		buf += n;
+		len -= n;
+		word += n / 2;
+	}
+
+	ret2 = qcom_fg_gen4_dma_release(chip);
+	if (!ret)
+		ret = ret2;
+out:
+	mutex_unlock(&gen4_sram_lock);
+	return ret;
+}
+
+static bool qcom_fg_gen4_profile_needed(struct qcom_fg_chip *chip,
+		const u8 *profile)
+{
+	static const u8 whitelist[] = {
+		GEN4_HLOS_RESTART_BIT,
+		GEN4_BOOTLOADER_LOAD_BIT,
+		GEN4_BOOTLOADER_LOAD_BIT | GEN4_BOOTLOADER_RESTART_BIT,
+		GEN4_BOOTLOADER_RESTART_BIT | GEN4_HLOS_RESTART_BIT,
+		GEN4_BOOTLOADER_LOAD_BIT | GEN4_FIRST_PROFILE_LOAD_BIT,
+		GEN4_BOOTLOADER_LOAD_BIT | GEN4_BOOTLOADER_RESTART_BIT |
+			GEN4_FIRST_PROFILE_LOAD_BIT,
+		GEN4_HLOS_RESTART_BIT | GEN4_BOOTLOADER_RESTART_BIT |
+			GEN4_FIRST_PROFILE_LOAD_BIT,
+	};
+	u8 buf[GEN4_PROFILE_COMP_LEN], val[2], rest;
+	int i;
+
+	if (qcom_fg_gen4_sram_rw(chip, GEN4_PROFILE_INTEGRITY_WORD, val, 2,
+				false))
+		return false;	/* cannot tell: leave the FG alone */
+
+	if (!(val[0] & GEN4_PROFILE_LOAD_BIT)) {
+		dev_info(chip->dev, "gbos: no battery profile in FG (integrity 0x%02x)\n",
+			 val[0]);
+		return true;
+	}
+
+	rest = val[0] & ~GEN4_PROFILE_LOAD_BIT;
+	for (i = 0; i < ARRAY_SIZE(whitelist); i++)
+		if (rest == whitelist[i])
+			break;
+	if (i == ARRAY_SIZE(whitelist)) {
+		dev_info(chip->dev, "gbos: bad FG profile integrity 0x%02x\n",
+			 val[0]);
+		return true;
+	}
+
+	if (qcom_fg_gen4_sram_rw(chip, GEN4_PROFILE_LOAD_WORD, buf,
+				sizeof(buf), false))
+		return false;
+
+	if (memcmp(buf, profile, sizeof(buf))) {
+		dev_info(chip->dev, "gbos: FG has a different battery profile\n");
+		return true;
+	}
+
+	return false;
+}
+
+static int qcom_fg_gen4_restart(struct qcom_fg_chip *chip)
+{
+	u8 sts = 0;
+	int ret, i;
+
+	ret = qcom_fg_masked_write(chip, GEN4_BATT_SOC_RESTART,
+			GEN4_RESTART_GO_BIT, GEN4_RESTART_GO_BIT);
+	if (ret)
+		return ret;
+
+	/*
+	 * Qualcomm waits up to 1 s for the soc-ready interrupt; poll the
+	 * real-time status instead, after the FG had time to drop it.
+	 */
+	msleep(100);
+	for (i = 0; i < 40; i++) {
+		if (!qcom_fg_read(chip, &sts, GEN4_BATT_SOC_INT_RT_STS, 1) &&
+		    (sts & GEN4_SOC_READY_BIT))
+			break;
+		msleep(50);
+	}
+	if (!(sts & GEN4_SOC_READY_BIT))
+		dev_warn(chip->dev, "gbos: FG soc-ready not seen after restart\n");
+
+	return qcom_fg_masked_write(chip, GEN4_BATT_SOC_RESTART,
+			GEN4_RESTART_GO_BIT, 0);
+}
+
+static int qcom_fg_gen4_load_profile(struct qcom_fg_chip *chip,
+		const u8 *profile)
+{
+	u8 buf[GEN4_PROFILE_LEN], val[2];
+	int ret, ret2;
+
+	memcpy(buf, profile, GEN4_PROFILE_LEN);
+
+	ret = qcom_fg_masked_write(chip, GEN4_BATT_SOC_RESTART,
+			GEN4_RESTART_GO_BIT, 0);
+	if (ret)
+		return ret;
+
+	ret = qcom_fg_gen4_sram_rw(chip, GEN4_PROFILE_LOAD_WORD, buf,
+			GEN4_PROFILE_LEN, true);
+	if (ret)
+		return ret;
+
+	/* Side loading of voltage and current during the restart */
+	ret = qcom_fg_gen4_sram_rw(chip, GEN4_SYS_CONFIG_WORD, val, 2, false);
+	if (ret)
+		return ret;
+	val[0] |= BIT(0);
+	ret = qcom_fg_gen4_sram_rw(chip, GEN4_SYS_CONFIG_WORD, val, 2, true);
+	if (ret)
+		return ret;
+
+	val[0] = val[1] = 0;
+	ret = qcom_fg_gen4_sram_rw(chip, GEN4_FIRST_LOG_CURRENT_WORD, val, 2,
+			true);
+	if (ret)
+		goto clear_side;
+
+	ret = qcom_fg_gen4_sram_rw(chip, GEN4_PROFILE_INTEGRITY_WORD, val, 2,
+			false);
+	if (ret)
+		goto clear_side;
+	val[0] = GEN4_HLOS_RESTART_BIT | GEN4_PROFILE_LOAD_BIT;
+	ret = qcom_fg_gen4_sram_rw(chip, GEN4_PROFILE_INTEGRITY_WORD, val, 2,
+			true);
+	if (ret)
+		goto clear_side;
+
+	ret = qcom_fg_gen4_restart(chip);
+
+clear_side:
+	ret2 = qcom_fg_gen4_sram_rw(chip, GEN4_SYS_CONFIG_WORD, val, 2, false);
+	if (!ret2) {
+		val[0] &= ~BIT(0);
+		ret2 = qcom_fg_gen4_sram_rw(chip, GEN4_SYS_CONFIG_WORD, val, 2,
+				true);
+	}
+	if (ret2)
+		dev_err(chip->dev, "gbos: failed to clear FG side loading: %d\n",
+			ret2);
+	if (ret)
+		return ret;
+
+	/* Actual capacity starts from the profile's nominal capacity */
+	ret = qcom_fg_gen4_sram_rw(chip, GEN4_NOM_CAP_WORD, val, 2, false);
+	if (ret)
+		return ret;
+	return qcom_fg_gen4_sram_rw(chip, GEN4_ACT_BATT_CAP_WORD, val, 2, true);
+}
+
+static void qcom_fg_gen4_profile_worker(struct work_struct *work)
+{
+	struct qcom_fg_chip *chip = container_of(work, struct qcom_fg_chip,
+						 profile_work.work);
+	const u8 *profile = qcom_fg_nabu_profile;
+	u8 cap[2];
+	int ret;
+
+	if (qcom_fg_gen4_profile_needed(chip, profile)) {
+		dev_info(chip->dev, "gbos: loading nabu battery profile\n");
+		ret = qcom_fg_gen4_load_profile(chip, profile);
+		if (ret)
+			dev_err(chip->dev, "gbos: battery profile load failed: %d\n",
+				ret);
+		else
+			dev_info(chip->dev, "gbos: battery profile loaded\n");
+		if (chip->batt_psy)
+			power_supply_changed(chip->batt_psy);
+	}
+
+	if (!qcom_fg_gen4_sram_rw(chip, GEN4_ACT_BATT_CAP_WORD, cap, 2, false))
+		dev_info(chip->dev, "gbos: FG capacity %u mAh\n",
+			 cap[0] | cap[1] << 8);
 }
 
 /*************************
@@ -1287,6 +1609,15 @@ static int qcom_fg_probe(struct platform_device *pdev)
 		}
 	}
 
+	/* Xiaomi Pad 5: the FG runs on its OTP default profile otherwise */
+	if (chip->ops == &ops_fg_gen4 && gbos_fg_profile &&
+	    of_machine_is_compatible("xiaomi,nabu")) {
+		INIT_DELAYED_WORK(&chip->profile_work,
+				  qcom_fg_gen4_profile_worker);
+		chip->profile_work_init = true;
+		schedule_delayed_work(&chip->profile_work, 0);
+	}
+
 	/* Get soc-delta IRQ */
 	irq = of_irq_get_byname(pdev->dev.of_node, "soc-delta");
 	if (irq < 0) {
@@ -1331,6 +1662,9 @@ static int qcom_fg_probe(struct platform_device *pdev)
 static void qcom_fg_remove(struct platform_device *pdev)
 {
 	struct qcom_fg_chip *chip = platform_get_drvdata(pdev);
+
+	if (chip->profile_work_init)
+		cancel_delayed_work_sync(&chip->profile_work);
 
 	power_supply_put_battery_info(chip->batt_psy, chip->batt_info);
 
