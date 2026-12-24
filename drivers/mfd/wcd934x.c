@@ -11,6 +11,7 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
+#include <linux/pm.h>
 #include <linux/platform_device.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -286,9 +287,38 @@ static const struct slim_device_id wcd934x_slim_id[] = {
 };
 MODULE_DEVICE_TABLE(slim, wcd934x_slim_id);
 
+/*
+ * gbos-nabu: during system suspend/resume the SLIMbus NGD controller refuses transfers (runtime PM disabled with the
+ * controller down, see slim_do_transfer). If the codec interrupt (level-high) fires in that window - e.g. a wakeup from
+ * the USB-C plug - the regmap-irq thread cannot read the status, returns, and the still-asserted line re-triggers at
+ * once: an interrupt storm ("Failed to read IRQ status: -13") that hangs the tablet. Keep the interrupt disabled while
+ * the codec is suspended; the device is resumed after its SLIMbus parent, so on enable the pending interrupt is handled
+ * normally.
+ */
+static int wcd934x_suspend(struct device *dev)
+{
+	struct wcd934x_ddata *ddata = dev_get_drvdata(dev);
+
+	if (ddata && ddata->irq > 0)
+		disable_irq(ddata->irq);
+	return 0;
+}
+
+static int wcd934x_resume(struct device *dev)
+{
+	struct wcd934x_ddata *ddata = dev_get_drvdata(dev);
+
+	if (ddata && ddata->irq > 0)
+		enable_irq(ddata->irq);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(wcd934x_pm_ops, wcd934x_suspend, wcd934x_resume);
+
 static struct slim_driver wcd934x_slim_driver = {
 	.driver = {
 		.name = "wcd934x-slim",
+		.pm = pm_sleep_ptr(&wcd934x_pm_ops),
 	},
 	.probe = wcd934x_slim_probe,
 	.remove = wcd934x_slim_remove,
