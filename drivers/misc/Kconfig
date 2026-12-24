@@ -645,6 +645,12 @@ config MCHP_LAN966X_PCI
 	  to have a fully functional board, the following drivers are needed:
 	    - fixed-clock (COMMON_CLK)
 	    - lan966x-oic (LAN966X_OIC)
+config PEN_DOCK
+	tristate "Pen dock (magnetic stylus attachment) detection"
+	depends on GPIOLIB
+	help
+	  Hall sensors detecting the stylus parked on the Xiaomi Pad 5 (gbos-nabu, da linux-nabu).
+
 	    - lan966x-cpu-syscon (MFD_SYSCON)
 	    - lan966x-switch-reset (RESET_MCHP_SPARX5)
 	    - lan966x-pinctrl (PINCTRL_OCELOT)
