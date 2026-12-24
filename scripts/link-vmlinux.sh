@@ -146,6 +146,10 @@ sorttable()
 	${NM} -S ${1} > .tmp_vmlinux.nm-sort
 	${objtree}/scripts/sorttable -s .tmp_vmlinux.nm-sort ${1}
 }
+	if is_enabled CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS; then
+		kallsymopt="${kallsymopt} --ksu-susfs-symbol-hide"
+	fi
+
 
 cleanup()
 {
