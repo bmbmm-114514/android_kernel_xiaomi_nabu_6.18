@@ -13,6 +13,7 @@
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/moduleparam.h>
 #include <linux/pm_runtime.h>
 #include <linux/property.h>
@@ -1309,6 +1310,17 @@ int cs35l41_probe(struct cs35l41_private *cs35l41, const struct cs35l41_hw_cfg *
 	cs35l41_test_key_lock(cs35l41->dev, cs35l41->regmap);
 
 	irq_pol = cs35l41_gpio_config(cs35l41->regmap, &cs35l41->hw_cfg);
+
+	/*
+	 * nabu: protezione dal calo di tensione della batteria (VPBR) come Xiaomi (mixer_paths "VPBR Config"
+	 * 33575688): quando la batteria scende sotto la soglia l'ampli abbassa il volume invece di far crollare
+	 * la tensione del sistema (distorsione e spegnimento al volume massimo con quattro ampli a 4 A di picco).
+	 * Scritto in cache: rimesso a ogni uscita dall'ibernazione.
+	 */
+	if (of_machine_is_compatible("xiaomi,nabu")) {
+		regmap_write(cs35l41->regmap, CS35L41_VPBR_CFG, 0x02005308);
+		regmap_update_bits(cs35l41->regmap, CS35L41_PWR_CTRL3, BIT(12), BIT(12));
+	}
 
 	/* Set interrupt masks for critical errors */
 	regmap_write(cs35l41->regmap, CS35L41_IRQ1_MASK1,
