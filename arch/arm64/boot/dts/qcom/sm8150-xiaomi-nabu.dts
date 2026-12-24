@@ -158,7 +158,8 @@
 		charge-full-design-microamp-hours = <8720000>;
 		energy-full-design-microwatt-hours = <33600000>;
 		voltage-min-design-microvolt = <3400000>;
-		voltage-max-design-microvolt = <4480000>;
+		/* nominale 4,48 V: tenuto a 4,40 V per margine (driver SMB5 non validato) */
+		voltage-max-design-microvolt = <4400000>;
 	};
 
 	bl_vddpos_5p5: bl-vddpos-regulator {
