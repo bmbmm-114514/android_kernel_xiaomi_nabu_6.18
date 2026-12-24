@@ -384,12 +384,16 @@ int rpmh_write_batch(const struct device *dev, enum rpmh_state state,
 			 * we've returned from this function.
 			 */
 			WARN_ON(1);
-			ret = -ETIMEDOUT;
-			goto exit;
+			/*
+			 * gbos (nabu): do not free the request. A late TCS completion would
+			 * call complete() on freed memory (seen as a UBSAN panic in
+			 * tcs_tx_done during suspend). Leaking this small buffer on a
+			 * timeout is the lesser evil.
+			 */
+			return -ETIMEDOUT;
 		}
 	}
 
-exit:
 	kfree(ptr);
 
 	return ret;
