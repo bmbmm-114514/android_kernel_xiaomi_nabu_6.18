@@ -342,7 +342,7 @@
 #define STAT_FUNCTION_CFG_BIT				BIT(1)
 #define STAT_IRQ_PULSING_EN_BIT				BIT(0)
 
-#define SDP_CURRENT_UA					500000
+#define SDP_CURRENT_UA					1500000	/* nabu: solo USB-C, i caricatori risultano spesso SDP; AICL protegge le sorgenti deboli */
 #define CDP_CURRENT_UA					1500000
 #define DCP_CURRENT_UA					1500000
 #define CURRENT_MAX_UA					DCP_CURRENT_UA
