@@ -355,8 +355,7 @@ static void idtp9418_hall_irq_work(struct work_struct *work)
 	idtp9418_set_reverse_gpio(di, true);
 	idtp9418_reverse_charge_enable(di);
 	idtp9418_push_event(di, IDTP9418_STATE_ATTACHING);
-	alarm_start_timer(&di->reverse_dping_alarm,
-			  ms_to_ktime(REVERSE_DPING_CHECK_DELAY_MS), true);
+	alarm_start_relative(&di->reverse_dping_alarm, ms_to_ktime(REVERSE_DPING_CHECK_DELAY_MS));
 out:
 	pm_relax(di->dev);
 }
@@ -433,8 +432,7 @@ static void idtp9418_irq_work(struct work_struct *work)
 	}
 
 	if (int_val & INT_START_DPING) {
-		alarm_start_timer(&di->reverse_chg_alarm,
-				  ms_to_ktime(REVERSE_CHG_CHECK_DELAY_MS), true);
+		alarm_start_relative(&di->reverse_chg_alarm, ms_to_ktime(REVERSE_CHG_CHECK_DELAY_MS));
 		alarm_cancel(&di->reverse_dping_alarm);
 	}
 
