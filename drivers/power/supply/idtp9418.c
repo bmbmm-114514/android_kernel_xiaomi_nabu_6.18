@@ -6,6 +6,7 @@
 #include <linux/kernel.h>
 #include <linux/i2c.h>
 #include <linux/regmap.h>
+#include <linux/gpio/consumer.h>
 #include <linux/power_supply.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/miscdevice.h>
@@ -287,7 +288,8 @@ push:
 	di->charge_monitor_first = !di->charge_monitor_first;
 }
 
-static void reverse_chg_alarm_cb(struct alarm *alarm, ktime_t now)
+/* gbos-nabu: nel 6.12 la callback alarm restituisce enum alarmtimer_restart */
+static enum alarmtimer_restart reverse_chg_alarm_cb(struct alarm *alarm, ktime_t now)
 {
 	struct idtp9418_device_info *di = container_of(
 		alarm, struct idtp9418_device_info, reverse_chg_alarm);
@@ -295,9 +297,11 @@ static void reverse_chg_alarm_cb(struct alarm *alarm, ktime_t now)
 	dev_info(di->dev, "Reverse Chg Alarm Triggered %lld\n",
 		 ktime_to_ms(now));
 	idtp9418_reverse_stop(di);
+	return ALARMTIMER_NORESTART;
 }
 
-static void reverse_dping_alarm_cb(struct alarm *alarm, ktime_t now)
+/* gbos-nabu: nel 6.12 la callback alarm restituisce enum alarmtimer_restart */
+static enum alarmtimer_restart reverse_dping_alarm_cb(struct alarm *alarm, ktime_t now)
 {
 	struct idtp9418_device_info *di = container_of(
 		alarm, struct idtp9418_device_info, reverse_dping_alarm);
@@ -306,6 +310,7 @@ static void reverse_dping_alarm_cb(struct alarm *alarm, ktime_t now)
 		 "Reverse Dping Alarm Triggered %lld, is_charging=%d\n",
 		 ktime_to_ms(now), di->is_charging);
 	idtp9418_reverse_stop(di);
+	return ALARMTIMER_NORESTART;
 }
 
 #define EPT_FATAL_MASK \
