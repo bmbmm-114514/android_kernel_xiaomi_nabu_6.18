@@ -786,6 +786,42 @@ static int wm_adsp_request_firmware_files(struct wm_adsp *dsp,
 					  char **coeff_filename)
 {
 	const char *system_name = dsp->system_name;
+/*
+ * gbos-nabu: Xiaomi ships one speaker-protection tuning per amplifier, named after the ASoC prefix in front of the
+ * generic name (cirrus/BL-cs35l41-dsp1-spk-prot.bin, TL-..., ...). Without ACPI there is no system_name, so the
+ * mainline lookup gives every amplifier the generic cirrus/cs35l41-dsp1-spk-prot.bin (Xiaomi's BR tuning).
+ */
+static void wm_adsp_request_prefixed_coeff(struct wm_adsp *dsp,
+					   const struct firmware **firmware,
+					   char **filename, const char *prefix)
+{
+	const char *fwf = dsp->fwf_name ? dsp->fwf_name : dsp->cs_dsp.name;
+	char *tail, *s;
+
+	tail = kasprintf(GFP_KERNEL, "%s-%s-%s.bin", dsp->part, fwf, wm_adsp_fw[dsp->fw].file);
+	if (!tail)
+		return;
+	for (s = tail; *s; s++) {
+		if (isalnum(*s))
+			*s = tolower(*s);
+		else if (*s != '.')
+			*s = '-';
+	}
+	*filename = kasprintf(GFP_KERNEL, "%s%s-%s", cirrus_dir, prefix, tail);
+	kfree(tail);
+	if (!*filename)
+		return;
+
+	if (firmware_request_nowarn(firmware, *filename, dsp->cs_dsp.dev)) {
+		adsp_dbg(dsp, "Failed to request '%s'\n", *filename);
+		kfree(*filename);
+		*filename = NULL;
+		*firmware = NULL;
+	} else {
+		adsp_info(dsp, "Using per-amplifier tuning '%s'\n", *filename);
+	}
+}
+
 	const char *suffix = dsp->component->name_prefix;
 	int ret = 0;
 
@@ -848,8 +884,12 @@ static int wm_adsp_request_firmware_files(struct wm_adsp *dsp,
 	ret = wm_adsp_request_firmware_file(dsp, wmfw_firmware, wmfw_filename,
 					    cirrus_dir, NULL, NULL, "wmfw");
 	if (!ret || dsp->wmfw_optional) {
-		wm_adsp_request_firmware_file(dsp, coeff_firmware, coeff_filename,
-					      cirrus_dir, NULL, NULL, "bin");
+		if (asoc_component_prefix)
+			wm_adsp_request_prefixed_coeff(dsp, coeff_firmware, coeff_filename,
+						       asoc_component_prefix);
+		if (!*coeff_firmware)
+			wm_adsp_request_firmware_file(dsp, coeff_firmware, coeff_filename,
+						      cirrus_dir, NULL, NULL, "bin");
 		return 0;
 	}
 
