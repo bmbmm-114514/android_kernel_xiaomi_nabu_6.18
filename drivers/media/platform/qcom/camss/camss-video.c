@@ -137,8 +137,13 @@ static int video_queue_setup(struct vb2_queue *q,
 
 	*num_planes = format->num_planes;
 
+	/*
+	 * gbos-nabu: margine di 1/8 (arrotondato alla pagina). Il write master RDI non ha un limite di dimensione:
+	 * se il sensore manda righe più lunghe del previsto si scrive nel margine invece che fuori dal buffer.
+	 */
 	for (i = 0; i < *num_planes; i++)
-		sizes[i] = format->plane_fmt[i].sizeimage;
+		sizes[i] = PAGE_ALIGN(format->plane_fmt[i].sizeimage +
+				      format->plane_fmt[i].sizeimage / 8);
 
 	return 0;
 }
