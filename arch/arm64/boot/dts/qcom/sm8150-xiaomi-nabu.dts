@@ -1200,7 +1200,7 @@
 	};
 };
 
-&pm8150b {
+&{/soc@0/spmi@c440000/pmic@2} {
 	pm8150b_charger: charger@1000 {
 		compatible = "qcom,pm8150b-charger";
 		reg = <0x1000>;
