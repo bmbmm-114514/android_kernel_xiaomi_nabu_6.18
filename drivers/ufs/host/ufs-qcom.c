@@ -501,6 +501,7 @@ static int ufs_qcom_power_up_sequence(struct ufs_hba *hba)
 		host_params->hs_rate = PA_HS_MODE_A;
 
 	mode = host_params->hs_rate == PA_HS_MODE_B ? PHY_MODE_UFS_HS_B : PHY_MODE_UFS_HS_A;
+	host->phy_rate = host_params->hs_rate;
 
 	/* Reset UFS Host Controller and PHY */
 	ret = ufs_qcom_host_reset(hba);
@@ -917,14 +918,42 @@ static void ufs_qcom_set_tx_hs_equalizer(struct ufs_hba *hba, u32 gear, u32 tx_l
 	}
 }
 
+/*
+ * gbos-nabu: Xiaomi Pad 5 upgraded to UFS 4.x parts need HS-G4 Rate-A on this host (overcast302/linux decfa053);
+ * the original UFS 3.x parts keep Rate-B.
+ */
+static unsigned int rate_a_min_spec = 0x400;
+module_param(rate_a_min_spec, uint, 0444);
+MODULE_PARM_DESC(rate_a_min_spec, "UFS spec version from which HS Rate-A is used (0 = never)");
+
 static int ufs_qcom_negotiate_pwr_mode(struct ufs_hba *hba,
 				       const struct ufs_pa_layer_attr *dev_max_params,
 				       struct ufs_pa_layer_attr *dev_req_params)
 {
 	struct ufs_qcom_host *host = ufshcd_get_variant(hba);
 	struct ufs_host_params *host_params = &host->host_params;
+	int ret;
 
-	return ufshcd_negotiate_pwr_params(host_params, dev_max_params, dev_req_params);
+	if (rate_a_min_spec && hba->dev_info.wspecversion >= rate_a_min_spec &&
+	    host_params->hs_rate == PA_HS_MODE_B) {
+		host_params->hs_rate = PA_HS_MODE_A;
+		dev_info(hba->dev, "UFS %x: HS Rate-A\n", hba->dev_info.wspecversion);
+	}
+
+	ret = ufshcd_negotiate_pwr_params(host_params, dev_max_params, dev_req_params);
+	if (ret)
+		return ret;
+
+	/* PHY still in the other rate (first init): stay on its rate, at most HS-G3, and reinit */
+	if (ufshcd_is_hs_mode(dev_req_params) && dev_req_params->hs_rate != host->phy_rate) {
+		dev_req_params->hs_rate = host->phy_rate;
+		dev_req_params->gear_tx = min_t(u32, dev_req_params->gear_tx, UFS_HS_G3);
+		dev_req_params->gear_rx = min_t(u32, dev_req_params->gear_rx, UFS_HS_G3);
+		hba->quirks |= UFSHCD_QUIRK_REINIT_AFTER_MAX_GEAR_SWITCH;
+		dev_info(hba->dev, "first init at HS-G%u, reinit for the PHY rate\n", dev_req_params->gear_tx);
+	}
+
+	return 0;
 }
 
 static int ufs_qcom_pwr_change_notify(struct ufs_hba *hba,
@@ -953,7 +982,9 @@ static int ufs_qcom_pwr_change_notify(struct ufs_hba *hba,
 			 * initial phy_gear. Otherwise, update the phy_gear to
 			 * program the optimal gear setting during REINIT.
 			 */
-			if (host->phy_gear == dev_req_params->gear_tx)
+			if (host->phy_rate != host->host_params.hs_rate)
+				;	/* gbos-nabu: reinit already requested for the PHY rate */
+			else if (host->phy_gear == dev_req_params->gear_tx)
 				hba->quirks &= ~UFSHCD_QUIRK_REINIT_AFTER_MAX_GEAR_SWITCH;
 			else
 				host->phy_gear = dev_req_params->gear_tx;

@@ -412,6 +412,12 @@ static int pm8xxx_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alarm)
 	if (rc)
 		return rc;
 
+	/* gbos-nabu: PM8xxx_RTC_ALARM_CLEAR is write-1-to-clear */
+	rc = regmap_write_bits(rtc_dd->regmap, regs->alarm_ctrl2,
+			       PM8xxx_RTC_ALARM_CLEAR, PM8xxx_RTC_ALARM_CLEAR);
+	if (rc)
+		return rc;
+
 	if (alarm->enabled) {
 		rc = regmap_update_bits(rtc_dd->regmap, regs->alarm_ctrl,
 					regs->alarm_en, regs->alarm_en);
@@ -471,10 +477,16 @@ static int pm8xxx_rtc_alarm_irq_enable(struct device *dev, unsigned int enable)
 	if (rc)
 		return rc;
 
-	/* Clear alarm register */
+	/* Clear alarm register and the alarm clear strobe (write-1-to-clear) */
 	if (!enable) {
 		rc = regmap_bulk_write(rtc_dd->regmap, regs->alarm_rw, value,
 				       sizeof(value));
+		if (rc)
+			return rc;
+
+		rc = regmap_write_bits(rtc_dd->regmap, regs->alarm_ctrl2,
+				       PM8xxx_RTC_ALARM_CLEAR,
+				       PM8xxx_RTC_ALARM_CLEAR);
 		if (rc)
 			return rc;
 	}
@@ -504,9 +516,9 @@ static irqreturn_t pm8xxx_alarm_trigger(int irq, void *dev_id)
 	if (rc)
 		return IRQ_NONE;
 
-	/* Clear alarm status */
-	rc = regmap_update_bits(rtc_dd->regmap, regs->alarm_ctrl2,
-				PM8xxx_RTC_ALARM_CLEAR, 0);
+	/* Clear alarm status (write-1-to-clear) */
+	rc = regmap_write_bits(rtc_dd->regmap, regs->alarm_ctrl2,
+			       PM8xxx_RTC_ALARM_CLEAR, PM8xxx_RTC_ALARM_CLEAR);
 	if (rc)
 		return IRQ_NONE;
 
@@ -650,6 +662,12 @@ static int pm8xxx_rtc_probe(struct platform_device *pdev)
 	rtc_dd->rtc->range_max = U32_MAX;
 
 	if (rtc_dd->alarm_irq) {
+		/* gbos-nabu: disable & clear any stale bootloader alarm latch */
+		regmap_update_bits(rtc_dd->regmap, rtc_dd->regs->alarm_ctrl,
+				   rtc_dd->regs->alarm_en, 0);
+		regmap_write_bits(rtc_dd->regmap, rtc_dd->regs->alarm_ctrl2,
+				  PM8xxx_RTC_ALARM_CLEAR, PM8xxx_RTC_ALARM_CLEAR);
+
 		rc = devm_request_any_context_irq(&pdev->dev, rtc_dd->alarm_irq,
 						  pm8xxx_alarm_trigger,
 						  IRQF_TRIGGER_RISING,
