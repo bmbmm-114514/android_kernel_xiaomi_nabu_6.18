@@ -1480,6 +1480,10 @@ static int __maybe_unused dpu_runtime_resume(struct device *dev)
 
 	ddev = dpu_kms->dev;
 
+	/* gbos-nabu: restore MDP core clock + MMCX vote before enabling clocks */
+	if (dpu_kms->perf.core_clk_rate)
+		dev_pm_opp_set_rate(dev, dpu_kms->perf.core_clk_rate);
+
 	rc = clk_bulk_prepare_enable(dpu_kms->num_clocks, dpu_kms->clocks);
 	if (rc) {
 		DPU_ERROR("clock enable failed rc:%d\n", rc);

@@ -669,7 +669,7 @@ static int dsi_7nm_pll_restore_state(struct msm_dsi_phy *phy)
 				   DSI_7nm_PHY_CMN_CLK_CFG0_DIV_CTRL_3_0(cached->bit_clk_div) |
 				   DSI_7nm_PHY_CMN_CLK_CFG0_DIV_CTRL_7_4(cached->pix_clk_div));
 	dsi_pll_cmn_clk_cfg1_update(pll_7nm, DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL__MASK,
-				    cached->pll_mux);
+				    phy->cphy_mode ? DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL(3) : cached->pll_mux);
 
 	ret = dsi_pll_7nm_vco_set_rate(phy->vco_hw,
 			pll_7nm->vco_current_rate,
@@ -712,6 +712,17 @@ static int dsi_7nm_set_usecase(struct msm_dsi_phy *phy)
 	/* set PLL src */
 	dsi_pll_cmn_clk_cfg1_update(pll_7nm, DSI_7nm_PHY_CMN_CLK_CFG1_BITCLK_SEL__MASK,
 				    DSI_7nm_PHY_CMN_CLK_CFG1_BITCLK_SEL(data));
+
+	/*
+	 * In CPHY mode, msm_dsi_host_reset_phy() clears REG_DSI_7nm_PHY_CMN_CLK_CFG1
+	 * before dsi_7nm_phy_enable(), wiping DSICLK_SEL(3) that was only written
+	 * once during probe. Restore DSICLK_SEL(3) on every enable so pclk_src
+	 * receives a live clock from post_out_div.
+	 */
+	if (phy->cphy_mode)
+		dsi_pll_cmn_clk_cfg1_update(pll_7nm,
+					    DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL__MASK,
+					    DSI_7nm_PHY_CMN_CLK_CFG1_DSICLK_SEL(3));
 
 	return 0;
 }

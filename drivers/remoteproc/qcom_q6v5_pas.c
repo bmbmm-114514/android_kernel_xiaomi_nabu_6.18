@@ -709,7 +709,12 @@ static int qcom_pas_probe(struct platform_device *pdev)
 	if (desc->minidump_id)
 		ops = &qcom_pas_minidump_ops;
 
-	rproc = devm_rproc_alloc(&pdev->dev, desc->sysmon_name, ops, fw_name, sizeof(*pas));
+	/*
+	 * gbos-nabu: keep Linux 6.12 dev_name() ("17300000.remoteproc" etc.) instead of
+	 * desc->sysmon_name ("adsp"), so stock start-subsys does not boot ADSP before
+	 * tqftpserv/rmtfs are up and gbos-dsp-start.sh / gbos-audio-route.sh find ADSP.
+	 */
+	rproc = devm_rproc_alloc(&pdev->dev, dev_name(&pdev->dev), ops, fw_name, sizeof(*pas));
 
 	if (!rproc) {
 		dev_err(&pdev->dev, "unable to allocate remoteproc\n");

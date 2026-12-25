@@ -395,6 +395,9 @@ int dpu_core_perf_crtc_update(struct drm_crtc *crtc,
 		trace_dpu_core_perf_update_clk(kms->dev, !crtc->enabled, clk_rate);
 
 		clk_rate = min(clk_rate, kms->perf.max_core_clk_rate);
+		/* gbos-nabu: keep MMCX vote & MDP core clock together on CRTC disable */
+		if (!clk_rate)
+			return 0;
 		ret = dev_pm_opp_set_rate(&kms->pdev->dev, clk_rate);
 		if (ret) {
 			DPU_ERROR("failed to set core clock rate %llu\n", clk_rate);
