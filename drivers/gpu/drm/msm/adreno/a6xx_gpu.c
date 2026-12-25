@@ -2446,6 +2446,8 @@ static uint32_t a6xx_get_rptr(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 
 static bool a6xx_progress(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 {
+	struct adreno_gpu *adreno_gpu = to_adreno_gpu(gpu);
+	struct a6xx_gpu *a6xx_gpu = to_a6xx_gpu(adreno_gpu);
 	struct msm_cp_state cp_state;
 	bool progress;
 
@@ -2455,7 +2457,20 @@ static bool a6xx_progress(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
 	 * Lets trust the hang detection in HW and lie to the caller that
 	 * there was progress.
 	 */
-	if (to_adreno_gpu(gpu)->info->quirks & ADRENO_QUIRK_IFPC)
+	if (adreno_gpu->info->quirks & ADRENO_QUIRK_IFPC)
+		return true;
+
+	/*
+	 * gbos-nabu (SM8150 / Adreno 640): hangcheck_handler runs in timer
+	 * softirq without holding gpu->lock or a runtime PM ref. Never touch
+	 * GMU or GX CP registers while the GPU/GMU is runtime-suspended,
+	 * recovering, or GX is off, or SM8150 will hit a fatal NOC_ERROR.
+	 */
+	if (!pm_runtime_active(&gpu->pdev->dev) ||
+	    a6xx_gpu->hung || a6xx_gpu->gmu.hung ||
+	    (!adreno_has_gmu_wrapper(adreno_gpu) &&
+	     (!a6xx_gpu->gmu.dev || !pm_runtime_active(a6xx_gpu->gmu.dev))) ||
+	    !a6xx_gmu_gx_is_on(&a6xx_gpu->gmu))
 		return true;
 
 	cp_state = (struct msm_cp_state) {

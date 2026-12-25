@@ -16,7 +16,20 @@
 #include <generated/utsrelease.h>
 #include <linux/string_helpers.h>
 #include <linux/devcoredump.h>
+#include <linux/moduleparam.h>
 #include <linux/sched/task.h>
+
+/*
+ * gbos-nabu (SM8150 / Adreno 640): full crashstate capture disables the GMU
+ * AHB fence and scrapes thousands of GPU/GMU registers via AHB & crashdumper
+ * DMA on a wedged GPU, which can stall the NoC and trigger a Qualcomm 900E
+ * NOC_ERROR crashdump before a6xx_recover() resets the GPU. Keep it off by
+ * default (offending task & fault info are still logged to dmesg/pstore);
+ * toggle /sys/module/msm/parameters/capture_gpu_state=1 when debugging.
+ */
+static bool capture_gpu_state;
+MODULE_PARM_DESC(capture_gpu_state, "Capture full GPU register/crashdumper state on hang/fault");
+module_param(capture_gpu_state, bool, 0644);
 
 /*
  * Power Management:
@@ -368,6 +381,9 @@ static void msm_gpu_crashstate_capture(struct msm_gpu *gpu,
 {
 	struct msm_gpu_state *state;
 
+	if (!capture_gpu_state)
+		return;
+
 	/* Check if the target supports capturing crash state */
 	if (!gpu->funcs->gpu_state_get)
 		return;
@@ -437,6 +453,7 @@ find_submit(struct msm_ringbuffer *ring, uint32_t fence)
 }
 
 static void retire_submits(struct msm_gpu *gpu);
+static void hangcheck_timer_reset(struct msm_gpu *gpu);
 
 static void get_comm_cmdline(struct msm_gem_submit *submit, char **comm, char **cmd)
 {
@@ -505,6 +522,8 @@ static void recover_worker(struct kthread_work *work)
 		 */
 		if (!vm->managed)
 			msm_gem_vm_unusable(submit->vm);
+
+		put_task_struct(task);
 	}
 
 	get_comm_cmdline(submit, &comm, &cmd);
@@ -529,6 +548,19 @@ static void recover_worker(struct kthread_work *work)
 	kfree(comm);
 
 	/*
+	 * Stop the hangcheck timer before HW recovery collapses CX/GX so
+	 * a6xx_progress() cannot race with power collapse and hit NOC_ERROR.
+	 */
+	timer_delete_sync(&gpu->hangcheck_timer);
+
+	/*
+	 * Recover GPU hardware BEFORE retiring hung submits so GEM BOs and
+	 * SMMU mappings are not freed while the hung GPU may still touch them
+	 * (upstream fix: drm/msm: Recover HW before retire hung submit).
+	 */
+	gpu->funcs->recover(gpu);
+
+	/*
 	 * Update all the rings with the latest and greatest fence.. this
 	 * needs to happen after msm_rd_dump_submit() to ensure that the
 	 * bo's referenced by the offending submit are still around.
@@ -551,8 +583,6 @@ static void recover_worker(struct kthread_work *work)
 	/* retire completed submits, plus the one that hung: */
 	retire_submits(gpu);
 
-	gpu->funcs->recover(gpu);
-
 	/*
 	 * Replay all remaining submits starting with highest priority
 	 * ring
@@ -560,6 +590,7 @@ static void recover_worker(struct kthread_work *work)
 	for (i = 0; i < gpu->nr_rings; i++) {
 		struct msm_ringbuffer *ring = gpu->rb[i];
 		unsigned long flags;
+		bool replayed = false;
 
 		spin_lock_irqsave(&ring->submit_lock, flags);
 		list_for_each_entry(submit, &ring->submits, node) {
@@ -570,8 +601,12 @@ static void recover_worker(struct kthread_work *work)
 			if (to_msm_vm(submit->vm)->unusable)
 				submit->nr_cmds = 0;
 			gpu->funcs->submit(gpu, submit);
+			replayed = true;
 		}
 		spin_unlock_irqrestore(&ring->submit_lock, flags);
+
+		if (replayed)
+			hangcheck_timer_reset(gpu);
 	}
 
 	pm_runtime_put(&gpu->pdev->dev);
