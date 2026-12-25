@@ -336,7 +336,6 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 			if (index > 0)
 				return 0;
 
-	case CAMSS_8150:
 			return sink_code;
 		}
 		break;
@@ -344,6 +343,7 @@ static u32 vfe_src_pad_code(struct vfe_line *line, u32 sink_code,
 	case CAMSS_2290:
 	case CAMSS_7280:
 	case CAMSS_8x96:
+	case CAMSS_8150:
 	case CAMSS_8250:
 	case CAMSS_8280XP:
 	case CAMSS_8300:
