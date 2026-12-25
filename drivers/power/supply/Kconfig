@@ -1118,4 +1118,6 @@ config CHARGER_IDTP9418
 	help
 	  Reverse wireless charging of the Xiaomi Pad 5 stylus (gbos-nabu, da linux-nabu).
 
+source "drivers/power/supply/qcom_bms/Kconfig"
+
 endif # POWER_SUPPLY
