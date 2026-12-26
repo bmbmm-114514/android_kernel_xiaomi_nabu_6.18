@@ -574,11 +574,11 @@
 		lionsemi,bus-ocp-threshold-microamp = <3750000>;
 		lionsemi,ntc-alarm-cfg = <226>;
 
-		/* NTC/die monitoring handled by the PMIC fuel gauge */
+		/* NTC/die monitoring handled by the PMIC fuel gauge;
+		 * keep iin-reg enabled so LN8000 honors negotiated PD current limit. */
 		lionsemi,tbus-mon-disable;
 		lionsemi,tbat-mon-disable;
 		lionsemi,iin-ocp-disable;
-		lionsemi,iin-reg-disable;
 		lionsemi,vbat-reg-disable;
 	};
 };

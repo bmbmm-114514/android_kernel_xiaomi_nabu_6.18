@@ -1231,6 +1231,10 @@ int adreno_gpu_init(struct drm_device *drm, struct platform_device *pdev,
 	pm_runtime_set_autosuspend_delay(dev,
 		adreno_gpu->info->inactive_period);
 	pm_runtime_use_autosuspend(dev);
+	/* SM8150/A640: frequent 66ms GPU runtime suspend races with gpu_cx_gdsc
+	 * and triggers TrustZone NOC_ERROR (900E). Keep runtime PM active. */
+	if (of_machine_is_compatible("qcom,sm8150"))
+		pm_runtime_forbid(dev);
 
 	return msm_gpu_init(drm, pdev, &adreno_gpu->base, &funcs->base,
 			gpu_name, &adreno_gpu_config);

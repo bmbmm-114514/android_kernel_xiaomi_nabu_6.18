@@ -902,6 +902,8 @@ static void qcom_bms_evaluate_direct_charge(struct qcom_bms_info *info)
 	bool want_on;
 	int health = POWER_SUPPLY_HEALTH_GOOD;
 	int vbat_uv = QCOM_BMS_DC_MIN_VBAT_UV;
+	int tcpm_uv = 0;
+	int tcpm_ua = 0;
 	int online;
 	int ret;
 
@@ -926,6 +928,16 @@ static void qcom_bms_evaluate_direct_charge(struct qcom_bms_info *info)
 		ret = power_supply_get_property(info->tcpm_psy,
 						POWER_SUPPLY_PROP_ONLINE, &val);
 		cc_online = !ret && val.intval;
+		if (cc_online) {
+			if (!power_supply_get_property(info->tcpm_psy,
+						       POWER_SUPPLY_PROP_VOLTAGE_NOW,
+						       &val))
+				tcpm_uv = val.intval;
+			if (!power_supply_get_property(info->tcpm_psy,
+						       POWER_SUPPLY_PROP_CURRENT_MAX,
+						       &val))
+				tcpm_ua = val.intval;
+		}
 	}
 
 	if (qcom_bms_apply_limits(info, &pmic, &direct, &fg, cc_online)) {
@@ -1004,7 +1016,13 @@ static void qcom_bms_evaluate_direct_charge(struct qcom_bms_info *info)
 		}
 	}
 
-	want_on = cc_online && READ_ONCE(info->authenticated) &&
+	/*
+	 * Only enable the 2:1 direct charge pump when USB-PD / PPS has
+	 * negotiated a high-voltage rail (>= 8.5 V); on 5 V DCP/A-to-C adapters
+	 * turning on LN8000 only drags VBUS down.
+	 */
+	want_on = cc_online && tcpm_uv >= 8500000 &&
+		  READ_ONCE(info->authenticated) &&
 		  health == POWER_SUPPLY_HEALTH_GOOD &&
 		  vbat_uv >= QCOM_BMS_DC_MIN_VBAT_UV;
 
@@ -1061,6 +1079,13 @@ static void qcom_bms_evaluate_direct_charge(struct qcom_bms_info *info)
 	}
 
 	if (want_on && !direct_online) {
+		if (direct.ops->set_input_current_limit && tcpm_ua > 0) {
+			/* Keep LN8000 input current 200 mA below PD PDO limit
+			 * so compliant 20W/30W PD chargers never trip OCP. */
+			int target_iin = tcpm_ua > 700000 ? tcpm_ua - 200000 : tcpm_ua;
+
+			direct.ops->set_input_current_limit(direct.priv, target_iin);
+		}
 		ret = direct.ops->set_charging_enabled(direct.priv, true);
 		if (!ret)
 			dev_info(info->dev,

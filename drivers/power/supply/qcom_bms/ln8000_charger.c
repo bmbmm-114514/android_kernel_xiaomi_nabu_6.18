@@ -725,6 +725,14 @@ static int ln8000_get_input_current_limit(void *priv, int *val)
 	return 0;
 }
 
+static int ln8000_bms_set_input_current_limit(void *priv, int current_ua)
+{
+	struct ln8000_info *info = priv;
+	unsigned int limit = clamp(current_ua, 500000, 3000000);
+
+	return ln8000_set_iin_limit(info, limit);
+}
+
 static int ln8000_get_health(void *priv, int *val)
 {
 	struct ln8000_info *info = priv;
@@ -771,6 +779,7 @@ static const struct qcom_bms_charger_ops ln8000_charger_ops = {
 	.get_current_now = ln8000_get_current_now,
 	.get_voltage_now = ln8000_get_voltage_now,
 	.get_input_current_limit = ln8000_get_input_current_limit,
+	.set_input_current_limit = ln8000_bms_set_input_current_limit,
 	.get_health = ln8000_get_health,
 	.set_charging_enabled = ln8000_set_charging_enabled,
 };

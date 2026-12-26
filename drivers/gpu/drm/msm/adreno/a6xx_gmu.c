@@ -2013,6 +2013,8 @@ int a6xx_gmu_init(struct a6xx_gpu *a6xx_gpu, struct device_node *node)
 		GMU_IDLE_STATE_IFPC : GMU_IDLE_STATE_ACTIVE;
 
 	pm_runtime_enable(gmu->dev);
+	if (of_machine_is_compatible("qcom,sm8150"))
+		pm_runtime_forbid(gmu->dev);
 
 	/* Get the list of clocks */
 	ret = a6xx_gmu_clocks_probe(gmu);

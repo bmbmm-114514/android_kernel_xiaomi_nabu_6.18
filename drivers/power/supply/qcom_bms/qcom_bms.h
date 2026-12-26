@@ -47,6 +47,7 @@ struct qcom_bms_charger_ops {
 	int (*get_current_now)(void *priv, int *current_ua);
 	int (*get_voltage_now)(void *priv, int *voltage_uv);
 	int (*get_input_current_limit)(void *priv, int *current_ua);
+	int (*set_input_current_limit)(void *priv, int current_ua);
 	int (*get_usb_type)(void *priv, int *type);
 	int (*get_health)(void *priv, int *health);
 

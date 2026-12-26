@@ -101,6 +101,11 @@ static void arm_smmu_rpm_use_autosuspend(struct arm_smmu_device *smmu)
 	 */
 	pm_runtime_set_autosuspend_delay(smmu->dev, 20);
 	pm_runtime_use_autosuspend(smmu->dev);
+	/* SM8150 Adreno SMMU (2ca0000.iommu): 20ms autosuspend races with
+	 * gpu_cx_gdsc power-down and causes NOC_ERROR (900E). */
+	if (of_device_is_compatible(smmu->dev->of_node, "qcom,sm8150-smmu-500") &&
+	    of_device_is_compatible(smmu->dev->of_node, "qcom,adreno-smmu"))
+		pm_runtime_forbid(smmu->dev);
 }
 
 static struct arm_smmu_domain *to_smmu_domain(struct iommu_domain *dom)
