@@ -515,9 +515,35 @@ static unsigned int smb_typec_current_ua(struct smb_chip *chip)
 	return 0;
 }
 
+/*
+ * Respect the USB-PD contract negotiated by TCPM (e.g. 9 V / 2.22 A = 20 W).
+ * A PD charger often advertises 3.0 A Rp on CC while its 9 V PDO is capped at
+ * 2.22 A; programming USBIN ICL to 3.0 A trips the adapter's OCP in a loop.
+ */
+static unsigned int smb_tcpm_icl_cap_ua(void)
+{
+	struct power_supply *tcpm;
+	union power_supply_propval val;
+	unsigned int cap = 0;
+
+	tcpm = power_supply_get_by_name("tcpm-source-psy-c440000.spmi:pmic@2:typec@1500");
+	if (!tcpm)
+		return 0;
+
+	if (!power_supply_get_property(tcpm, POWER_SUPPLY_PROP_ONLINE, &val) &&
+	    val.intval &&
+	    !power_supply_get_property(tcpm, POWER_SUPPLY_PROP_CURRENT_MAX, &val) &&
+	    val.intval > 0) {
+		cap = val.intval > 700000 ? val.intval - 200000 : val.intval;
+	}
+
+	power_supply_put(tcpm);
+	return cap;
+}
+
 static void smb_status_change_work(struct work_struct *work)
 {
-	unsigned int charger_type, current_ua;
+	unsigned int charger_type, current_ua, tcpm_cap_ua;
 	int usb_online = 0;
 	int count, rc;
 	struct smb_chip *chip;
@@ -531,10 +557,11 @@ static void smb_status_change_work(struct work_struct *work)
 	}
 	if (!usb_online) {
 		/*
-		 * Charger removed: trigger a re-evaluation once VBUS has
-		 * collapsed and the FG current has settled, so the status
-		 * does not stay latched at CHARGING from a transient reading.
+		 * Charger removed: drop ICL back to a safe 1.5 A baseline so
+		 * the next PD plug-in cannot trip OCP before negotiation, and
+		 * trigger a re-evaluation so status does not stay latched.
 		 */
+		smb_set_current_limit(chip, 1500000);
 		qcom_bms_notify_changed(chip->dev);
 		return;
 	}
@@ -621,6 +648,10 @@ static void smb_status_change_work(struct work_struct *work)
 	current_ua = max(current_ua, smb_typec_current_ua(chip));
 
 set_limit:
+	tcpm_cap_ua = smb_tcpm_icl_cap_ua();
+	if (tcpm_cap_ua > 0 && current_ua > tcpm_cap_ua)
+		current_ua = tcpm_cap_ua;
+
 	rc = smb_set_current_limit(chip, current_ua);
 	if (rc < 0) {
 		dev_err(chip->dev, "failed to set input current limit: %d\n",
