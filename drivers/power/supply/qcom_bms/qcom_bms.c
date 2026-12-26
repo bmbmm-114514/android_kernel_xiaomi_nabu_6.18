@@ -904,6 +904,7 @@ static void qcom_bms_evaluate_direct_charge(struct qcom_bms_info *info)
 	int vbat_uv = QCOM_BMS_DC_MIN_VBAT_UV;
 	int tcpm_uv = 0;
 	int tcpm_ua = 0;
+	int tcpm_usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 	int online;
 	int ret;
 
@@ -937,6 +938,10 @@ static void qcom_bms_evaluate_direct_charge(struct qcom_bms_info *info)
 						       POWER_SUPPLY_PROP_CURRENT_MAX,
 						       &val))
 				tcpm_ua = val.intval;
+			if (!power_supply_get_property(info->tcpm_psy,
+						       POWER_SUPPLY_PROP_USB_TYPE,
+						       &val))
+				tcpm_usb_type = val.intval;
 		}
 	}
 
@@ -1017,11 +1022,14 @@ static void qcom_bms_evaluate_direct_charge(struct qcom_bms_info *info)
 	}
 
 	/*
-	 * Only enable the 2:1 direct charge pump when USB-PD / PPS has
-	 * negotiated a high-voltage rail (>= 8.5 V); on 5 V DCP/A-to-C adapters
-	 * turning on LN8000 only drags VBUS down.
+	 * Only enable the 2:1 direct charge pump when USB-PD PPS has
+	 * negotiated a high-voltage programmable rail (>= 8.5 V). Fixed 9 V
+	 * PD adapters (e.g. 20 W 9 V/2.22 A) trip OCP when LN8000 runs at
+	 * 2:1 fixed ratio, so keep them on the main PMIC buck (qcom_smb5).
 	 */
-	want_on = cc_online && tcpm_uv >= 8500000 &&
+	want_on = cc_online &&
+		  tcpm_usb_type == POWER_SUPPLY_USB_TYPE_PD_PPS &&
+		  tcpm_uv >= 8500000 &&
 		  READ_ONCE(info->authenticated) &&
 		  health == POWER_SUPPLY_HEALTH_GOOD &&
 		  vbat_uv >= QCOM_BMS_DC_MIN_VBAT_UV;
